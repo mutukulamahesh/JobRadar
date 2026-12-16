@@ -1,0 +1,145 @@
+# Opportunity Radar configuration.
+# Edit here or in the dashboard Settings page (UI edits go to data/settings.override.yaml).
+# Nothing in this file is secret: credentials live in .env.
+
+search:
+  country: US
+  remote_us_preferred: true
+  local_cities: [Frisco, Plano, Dallas, Irving, Richardson, Allen, McKinney, Addison, Carrollton, Lewisville, Coppell, Fort Worth, Arlington, Denton, Grapevine]
+  local_state: TX
+  nationwide: true            # search everywhere, prioritize remote + DFW
+  relocation_ok: false        # onsite outside DFW gets a lower location score (never excluded)
+  freshness_hours_preferred: 48
+
+tracks:
+  fulltime:
+    enabled: true
+    salary_min: 120000        # soft preference: below it scores lower, never excluded
+    salary_target_min: 130000
+    salary_target_max: 180000
+    preferred_company_size: [51, 1000]
+    preferred_industries: [SaaS, AI, Fintech, Healthcare, Data, Analytics, Security, Enterprise, B2B, Developer Tools]
+  contract:
+    enabled: true
+    rate_min_hourly: 60       # soft preference
+    rate_target_min: 70
+    rate_target_max: 95
+    # Arrangement acceptability score 0..1. C2C is compatible with your existing employer arrangement.
+    arrangement_scores: {c2c: 1.0, c2h: 0.8, w2_contract: 0.4, "1099": 0.4, contract_unspecified: 0.7, fulltime: 0.0, unknown: 0.5}
+    min_duration_months: 3
+
+# Role families: title patterns are case-insensitive regular expressions.
+roles:
+  qa_architecture:
+    label: QA & Test Architecture
+    resume_profile: qa_architect
+    titles:
+      - '\b(qa|quality|test|testing|automation)\s+architect'
+      - '\bsdet\b'
+      - 'software (development )?engineer,? in test'
+      - '\b(principal|staff|lead|senior|sr\.?)\s+(qa|quality|test|automation)\b'
+      - '\bqa\s+(automation\s+)?(engineer|lead|manager)\b'
+      - '\bquality\s+(assurance\s+)?engineer(ing)?\b'
+      - '\bquality engineering (lead|manager)\b'
+      - '\btest\s+(automation\s+)?(engineer|lead|manager)\b'
+      - '\b(test|qa) automation\b'
+  ai_quality:
+    label: AI Quality & Evaluation
+    resume_profile: ai_qa
+    titles:
+      - '\b(ai|ml|llm|genai)\s+(qa|quality|test|testing|evaluation|validation|reliability)\b'
+      - '\b(llm|model|ai)\s+eval(uation)?s?\b'
+      - '\beval(uation)?s?\s+engineer'
+      - '\bagentic\s+(ai\s+)?(qa|test|tester|quality)'
+      - '\bai\s+test\s+architect'
+  ai_engineering:
+    label: AI Engineering
+    resume_profile: ai_engineer
+    titles:
+      - '\b(applied\s+)?ai\s+engineer\b'
+      - '\b(generative|gen)\s*ai\s+engineer\b'
+      - '\bllm\s+engineer\b'
+      - '\bagent(ic)?\s+(ai\s+)?(engineer|developer)\b'
+      - '\bai\s+agents?\s+(engineer|developer)\b'
+      - '\brag\s+engineer\b'
+      - '\bai\s+automation\s+engineer\b'
+  data_quality:
+    label: Data Quality & ETL Testing
+    resume_profile: data_test
+    titles:
+      - '\bdata\s+(quality|test|testing|validation)\s+(engineer|architect|analyst|lead)'
+      - '\betl\s+(test|qa|testing)'
+      - '\bdata\s+test\s+architect'
+  devops:
+    label: DevOps & CI/CD
+    resume_profile: devops
+    titles:
+      - '\bdevops\b'
+      - '\bci\s*/\s*cd\b'
+      - '\bbuild\s+(and|&)\s+release\b'
+      - '\brelease\s+engineer'
+
+# Families are tried in this order: specific ones first ("Data Quality Engineer" -> data_quality, not QA).
+role_match_order: [ai_quality, data_quality, ai_engineering, qa_architecture, devops]
+
+# Titles containing these are never relevant (manufacturing QA, sales, etc.).
+title_excludes:
+  - '\b(sales|account executive|marketing automation|recruit(er|ing)|intern(ship)?|nurse|clinical|medical|pharma|manufacturing|supplier|mechanical|electrical|hardware|food|warehouse|construction|civil|chemical|biolog)'
+  - '\bquality (control|inspector|technician)\b'
+  - '\b(rf|radio|firmware|embedded|silicon|asic|fpga|pcb|battery|optical|wireless|antenna|validation lab)\b.*\b(test|qa|quality|validation)\b'
+  - '\b(customer|patient) (success|care)\b'
+
+seniority:
+  boost: ['\b(senior|sr\.?|staff|principal|lead|architect|head of)\b']
+  penalty: ['\b(junior|jr\.?|associate|entry[- ]level|new grad|graduate)\b']
+
+# Ranking weights per track (each component scored 0..1). Editable in Settings.
+ranking:
+  fulltime:
+    skill_match: 30
+    sponsorship: 25
+    freshness: 15
+    employer_fit: 10
+    location: 10
+    compensation: 5
+    stability: 5
+  contract:
+    skill_match: 35
+    freshness: 25
+    location: 15
+    compensation: 15
+    arrangement: 10
+  high_priority_threshold: 70
+
+# Source schedules (minutes) and limits.
+sources:
+  yc:            {enabled: true, interval_minutes: 720, url: 'https://yc-oss.github.io/api/companies/hiring.json'}
+  hn_hiring:     {enabled: true, interval_minutes: 360, months_back: 2}
+  email_inbox:   {enabled: true, interval_minutes: 15, stale_after_days: 14}
+  gov_inbox:     {enabled: true, interval_minutes: 60, fiscal_years: [2024, 2025, 2026]}
+  career_monitoring:
+    enabled: true
+    board_interval_minutes: 30
+    discovery_budget_per_run: 40      # companies whose career page we look for per run
+    poll_budget_per_run: 200          # boards polled per run
+    max_concurrency: 6
+    per_host_concurrency: 3
+    min_seconds_between_requests_per_host: 0.4
+  connectors: [greenhouse, lever, ashby]
+
+worker:
+  tick_minutes: 5
+  run_request_poll_seconds: 10
+
+notifications:
+  desktop: true
+  email: false                  # needs SMTP settings in .env
+  instant_threshold: 70        # a fresh remote-US match with unknown sponsorship scores ~74
+  digest_time: '07:30'
+  quiet_hours: ['22:00', '07:00']
+  max_alerts_per_run: 5
+
+http:
+  user_agent: 'OpportunityRadar/0.1 (personal job search tool; respects robots.txt)'
+  timeout_seconds: 20
+  max_retries: 3

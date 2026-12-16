@@ -1,0 +1,78 @@
+# Skill taxonomy: canonical skill -> list of case-insensitive regex synonyms.
+# Used to extract skills from job descriptions and resumes (deterministic, explainable).
+skills:
+  selenium: ['\bselenium\b', '\bwebdriver\b']
+  playwright: ['\bplaywright\b']
+  cypress: ['\bcypress\b']
+  appium: ['\bappium\b']
+  webdriverio: ['\bwebdriver\.?io\b', '\bwdio\b']
+  java: ['\bjava\b(?!\s*script)']
+  python: ['\bpython\b']
+  javascript: ['\bjavascript\b', '\bnode\.?js\b']
+  typescript: ['\btypescript\b']
+  csharp: ['\bc#', '\.net\b']
+  rest_assured: ['\brest[- ]?assured\b']
+  postman: ['\bpostman\b', '\bnewman\b']
+  karate: ['\bkarate\b']
+  api_testing: ['\bapi (test|testing|automation)', '\brest(ful)? api', '\bgraphql\b']
+  contract_testing: ['\bpact\b', '\bcontract test']
+  pytest: ['\bpytest\b']
+  testng_junit: ['\btestng\b', '\bjunit\b']
+  bdd_cucumber: ['\bcucumber\b', '\bbdd\b', '\bgherkin\b', '\bspecflow\b']
+  performance_testing: ['\bjmeter\b', '\bk6\b', '\bgatling\b', '\blocust\b', '\bperformance test', '\bload test']
+  security_testing: ['\bsecurity test', '\bowasp\b', '\bpenetration test']
+  mobile_testing: ['\bmobile (test|automation)', '\bios\b', '\bandroid\b']
+  accessibility_testing: ['\baccessibility\b', '\bwcag\b', '\ba11y\b']
+  test_strategy: ['\btest (strategy|strategies|plan|planning)\b', '\bquality strategy\b']
+  framework_design: ['\b(test|automation) framework', '\bframework (design|development|architecture)']
+  ci_cd: ['\bci\s*/\s*cd\b', '\bcontinuous (integration|delivery|deployment)\b']
+  jenkins: ['\bjenkins\b']
+  github_actions: ['\bgithub actions\b']
+  gitlab_ci: ['\bgitlab\b']
+  azure_devops: ['\bazure devops\b', '\bado\b']
+  docker: ['\bdocker\b', '\bcontainers?\b']
+  kubernetes: ['\bkubernetes\b', '\bk8s\b', '\bhelm\b']
+  terraform: ['\bterraform\b', '\binfrastructure as code\b', '\biac\b']
+  aws: ['\baws\b', '\bamazon web services\b']
+  azure: ['\bazure\b']
+  gcp: ['\bgcp\b', '\bgoogle cloud\b']
+  linux: ['\blinux\b', '\bbash\b', '\bshell script']
+  git: ['\bgit\b']
+  sql: ['\bsql\b', '\bpostgres(ql)?\b', '\bmysql\b', '\boracle\b']
+  etl_testing: ['\betl\b', '\belt\b', '\bdata pipeline', '\bdata validation\b']
+  data_warehouse: ['\bsnowflake\b', '\bredshift\b', '\bbigquery\b', '\bdata warehouse']
+  spark: ['\bspark\b', '\bdatabricks\b', '\bpyspark\b']
+  airflow_dbt: ['\bairflow\b', '\bdbt\b']
+  data_quality_tools: ['\bgreat expectations\b', '\bdeequ\b', '\bsoda\b', '\bdata quality\b']
+  kafka: ['\bkafka\b']
+  llm: ['\bllms?\b', '\blarge language model', '\bgpt\b', '\bclaude\b', '\bgenerative ai\b', '\bgen ?ai\b']
+  rag: ['\brag\b', '\bretrieval[- ]augmented\b', '\bvector (db|database|store|search)\b', '\bembeddings?\b']
+  agents: ['\bagentic\b', '\bai agents?\b', '\bmulti[- ]agent\b', '\blanggraph\b', '\bcrewai\b', '\bautogen\b']
+  langchain: ['\blangchain\b', '\bllamaindex\b']
+  llm_evaluation: ['\bevals?\b', '\bllm evaluation\b', '\bmodel evaluation\b', '\bragas\b', '\bdeepeval\b', '\bpromptfoo\b', '\blangsmith\b', '\bllm[- ]as[- ]a[- ]judge\b', '\bred[- ]team']
+  prompt_engineering: ['\bprompt (engineering|design)\b']
+  ml: ['\bmachine learning\b', '\bml\b', '\bpytorch\b', '\btensorflow\b', '\bscikit']
+  mlops: ['\bmlops\b', '\bmlflow\b', '\bsagemaker\b', '\bvertex ai\b']
+  microservices: ['\bmicroservices?\b']
+  observability: ['\bobservability\b', '\bdatadog\b', '\bgrafana\b', '\bprometheus\b', '\bopentelemetry\b']
+  test_management: ['\bjira\b', '\bxray\b', '\btestrail\b', '\bzephyr\b', '\bqtest\b']
+  leadership: ['\bmentor', '\blead(ing)? (a )?team', '\bstakeholder', '\bcross[- ]functional']
+
+# Default resume profiles until you upload resumes (data/resumes/).
+# Edit these to reflect your real experience; matching never invents skills beyond what is listed.
+profiles:
+  qa_architect:
+    label: QA Architect
+    skills: [selenium, playwright, cypress, appium, java, python, typescript, rest_assured, postman, api_testing, pytest, testng_junit, bdd_cucumber, performance_testing, test_strategy, framework_design, ci_cd, jenkins, github_actions, azure_devops, docker, aws, sql, git, test_management, leadership, microservices]
+  ai_qa:
+    label: AI QA & Evaluation Engineer
+    skills: [python, llm, rag, agents, llm_evaluation, prompt_engineering, api_testing, pytest, playwright, test_strategy, framework_design, ci_cd, langchain, sql, git, docker]
+  ai_engineer:
+    label: AI Engineer
+    skills: [python, llm, rag, agents, langchain, prompt_engineering, llm_evaluation, api_testing, docker, aws, git, sql, microservices]
+  data_test:
+    label: Data Test Architect
+    skills: [sql, etl_testing, data_warehouse, data_quality_tools, python, spark, airflow_dbt, api_testing, test_strategy, framework_design, ci_cd, git]
+  devops:
+    label: DevOps Engineer
+    skills: [ci_cd, jenkins, github_actions, gitlab_ci, azure_devops, docker, kubernetes, terraform, aws, azure, linux, git, python, observability]

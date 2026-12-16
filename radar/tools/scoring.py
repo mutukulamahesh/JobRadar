@@ -1,0 +1,220 @@
+"""Matching + ranking + verification logic (deterministic, explainable)."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+
+from radar.models import utcnow
+from radar.tools.text import normalize_company_name
+
+# ---------------------------------------------------------------- matching
+
+
+def match_profile(job: dict, profile_key: str, profile: dict, cfg: dict) -> dict:
+    """Skill overlap + role-family fit for one resume profile. Never adds skills the profile lacks."""
+    job_skills = set(job.get("skills") or [])
+    prof_skills = set(profile.get("skills") or [])
+    matched = sorted(job_skills & prof_skills)
+    missing = sorted(job_skills - prof_skills)
+    # Coverage of what the job asks for, with a floor so short JDs aren't over-rewarded.
+    denom = max(len(job_skills), 5)
+    skill_score = min(1.0, len(matched) / denom * 1.25)
+    fam = job.get("role_family")
+    roles = cfg.get("roles", {})
+    target_profile = roles.get(fam, {}).get("resume_profile") if fam else None
+    role_score = (job.get("role_relevance") or 0) * (1.0 if target_profile == profile_key else 0.6)
+    total = round(0.55 * skill_score + 0.45 * role_score, 4)
+    expl = (f"{profile.get('label', profile_key)}: {len(matched)}/{len(job_skills)} job skills matched"
+            + (f" ({', '.join(matched[:6])})" if matched else "")
+            + (f"; missing: {', '.join(missing[:5])}" if missing else ""))
+    return {"profile": profile_key, "skill_score": round(skill_score, 4), "role_score": round(role_score, 4),
+            "total": total, "matched": matched, "missing": missing, "explanation": expl}
+
+
+# ---------------------------------------------------------------- ranking
+
+
+def freshness_score(posted_at: datetime | None, first_seen: datetime | None, now: datetime | None = None) -> tuple[float, str]:
+    now = now or utcnow()
+    if posted_at:
+        h = (now - posted_at).total_seconds() / 3600
+        basis = "posted"
+        s = 1.0 if h <= 24 else 0.85 if h <= 48 else 0.6 if h <= 24 * 7 else 0.35 if h <= 24 * 21 else 0.15
+    elif first_seen:
+        h = (now - first_seen).total_seconds() / 3600
+        basis = "first seen (posting date unverified)"
+        s = 0.6 if h <= 24 else 0.45 if h <= 72 else 0.25
+    else:
+        return 0.3, "unknown"
+    return s, f"{basis} {h:.0f}h ago" if h < 72 else f"{basis} {h / 24:.0f}d ago"
+
+
+def location_score(job: dict, cfg: dict) -> tuple[float, str]:
+    wp, is_us, dfw = job.get("workplace"), job.get("is_us"), job.get("is_dfw")
+    if is_us is False:
+        return 0.05, "outside US"
+    if dfw:
+        return 1.0, "DFW"
+    if wp == "remote":
+        return (1.0, "remote US") if is_us else (0.75, "remote (US eligibility unclear)")
+    relocate = cfg.get("search", {}).get("relocation_ok", False)
+    if wp == "hybrid":
+        return (0.5 if relocate else 0.3), "hybrid outside DFW"
+    if wp == "onsite":
+        return (0.45 if relocate else 0.25), "onsite outside DFW"
+    return 0.5, "location unknown"
+
+
+def comp_score(job: dict, cfg: dict) -> tuple[float, str]:
+    track = job.get("track")
+    if track == "contract":
+        c = cfg["tracks"]["contract"]
+        hi = job.get("rate_max") or job.get("rate_min")
+        if not hi:
+            return 0.5, "rate not stated"
+        if hi >= c["rate_target_min"]:
+            return 1.0, f"${job.get('rate_min'):.0f}-{hi:.0f}/hr meets target"
+        if hi >= c["rate_min_hourly"]:
+            return 0.7, f"${hi:.0f}/hr above minimum"
+        return 0.2, f"${hi:.0f}/hr below minimum"
+    f = cfg["tracks"]["fulltime"]
+    hi = job.get("salary_max") or job.get("salary_min")
+    if not hi:
+        return 0.5, "salary not stated"
+    if hi >= f["salary_target_min"]:
+        return 1.0, f"up to ${hi / 1000:.0f}K"
+    if hi >= f["salary_min"]:
+        return 0.7, f"up to ${hi / 1000:.0f}K (above minimum)"
+    return 0.2, f"up to ${hi / 1000:.0f}K (below minimum)"
+
+
+SPONSOR_EMPLOYER_SCORES = {"h1b_approvals": 0.85, "recent_lca": 0.8, "lca_history": 0.6, "perm_only": 0.55, "unknown": 0.3}
+
+
+def sponsorship_score(job: dict, company: dict | None) -> tuple[float, str]:
+    st = job.get("sponsorship_status")
+    if st == "explicit_yes":
+        return 1.0, "job states visa sponsorship"
+    if st == "conditional_transfer":
+        return 0.9, "job considers H-1B transfer/sponsorship"
+    if st == "explicit_no":
+        return 0.0, "job states no sponsorship"
+    emp = (company or {}).get("sponsor_status") or "unknown"
+    s = SPONSOR_EMPLOYER_SCORES.get(emp, 0.3)
+    if (company or {}).get("sponsor_link_confidence") and company["sponsor_link_confidence"] < 0.9:
+        s = 0.3 + (s - 0.3) * 0.6  # probable (name-only) link -> discounted
+    label = {"unknown": "no sponsorship info"}.get(emp, f"employer history: {emp.replace('_', ' ')} (historical, not a guarantee)")
+    if st == "conflicting":
+        s = min(s, 0.5)
+        label += "; job text conflicting"
+    return s, label
+
+
+def employer_fit(company: dict | None, cfg: dict) -> tuple[float, str]:
+    if not company:
+        return 0.5, "employer unknown"
+    s, notes = 0.5, []
+    lo, hi = cfg["tracks"]["fulltime"].get("preferred_company_size", [51, 1000])
+    ts = company.get("team_size")
+    if ts:
+        if lo <= ts <= hi:
+            s += 0.25
+            notes.append(f"{ts} employees")
+        elif ts < lo:
+            s += 0.1
+            notes.append(f"small ({ts})")
+        else:
+            notes.append(f"large ({ts})")
+    if company.get("is_staffing_likely"):
+        s -= 0.3
+        notes.append("likely staffing/consulting")
+    inds = [i.lower() for i in cfg["tracks"]["fulltime"].get("preferred_industries", [])]
+    blob = f"{company.get('industry') or ''} {company.get('description') or ''}".lower()
+    if any(i in blob for i in inds):
+        s += 0.15
+        notes.append("preferred industry")
+    return max(0.0, min(1.0, s)), ", ".join(notes) or "no size/industry data"
+
+
+def stability(company: dict | None) -> tuple[float, str]:
+    if not company:
+        return 0.5, "unknown"
+    stage = (company.get("funding_stage") or "").lower()
+    if "growth" in stage or "public" in stage or re.search(r"series [c-z]", stage):
+        return 0.8, company.get("funding_stage")
+    if stage:
+        return 0.55, company.get("funding_stage")
+    if company.get("sponsor_status") in ("recent_lca", "h1b_approvals"):
+        return 0.7, "steady sponsorship filings"
+    return 0.5, "unknown"
+
+
+def arrangement_score(job: dict, cfg: dict) -> tuple[float, str]:
+    scores = cfg["tracks"]["contract"].get("arrangement_scores", {})
+    arr = job.get("arrangement") or "unknown"
+    s = float(scores.get(arr, 0.5))
+    note = arr.replace("_", " ")
+    if (job.get("sponsorship_flags") or {}).get("no_c2c") and arr != "c2c":
+        s = min(s, 0.3)
+        note += " (no C2C)"
+    return s, note
+
+
+def eligibility_blocker(job: dict) -> str | None:
+    f = job.get("sponsorship_flags") or {}
+    if job.get("is_us") is False:
+        return "location outside the US"
+    if f.get("citizenship_required"):
+        return "US citizenship / GC required"
+    if f.get("clearance_required"):
+        return "security clearance required"
+    if f.get("no_h1b"):
+        return "no H-1B candidates"
+    if job.get("track") == "fulltime" and job.get("sponsorship_status") == "explicit_no":
+        return "no visa sponsorship"
+    return None
+
+
+def score_job(job: dict, company: dict | None, cfg: dict, match: dict | None) -> dict:
+    track = job.get("track") or "fulltime"
+    weights = cfg["ranking"][track]
+    comps: dict[str, tuple[float, str]] = {}
+    comps["skill_match"] = ((match or {}).get("total", 0.0), (match or {}).get("explanation", "no profile match"))
+    comps["freshness"] = freshness_score(job.get("posted_at"), job.get("first_seen_at"))
+    comps["location"] = location_score(job, cfg)
+    comps["compensation"] = comp_score(job, cfg)
+    if track == "fulltime":
+        comps["sponsorship"] = sponsorship_score(job, company)
+        comps["employer_fit"] = employer_fit(company, cfg)
+        comps["stability"] = stability(company)
+    else:
+        comps["arrangement"] = arrangement_score(job, cfg)
+    total_w = sum(weights.get(k, 0) for k in comps) or 1
+    total = sum(weights.get(k, 0) * v for k, (v, _) in comps.items()) / total_w * 100
+    # Relevance is our confidence the job is in scope at all (title match 0.85-1.0; a role only mentioned in a
+    # multi-role post's body ~0.5). It scales the score instead of being one more weighted term, so a weakly
+    # matched post can't ride high on sponsorship/freshness alone.
+    rel = job.get("role_relevance")
+    factor = 0.5 + 0.5 * min(1.0, rel) if rel is not None else 1.0
+    total *= factor
+    blocker = eligibility_blocker(job)
+    if blocker:
+        total = min(total, 20.0)
+    parts = [f"{k.replace('_', ' ')} {v:.2f} ({why})" for k, (v, why) in sorted(comps.items(), key=lambda kv: -weights.get(kv[0], 0)) if weights.get(k)]
+    if factor < 1.0:
+        parts.append(f"role relevance {rel:.2f} -> x{factor:.2f}")
+    explanation = f"{total:.0f}/100 [{track}] " + ("BLOCKED: " + blocker + " | " if blocker else "") + "; ".join(parts)
+    return {"total": round(total, 1), "components": {k: {"score": round(v, 3), "why": why, "weight": weights.get(k, 0)} for k, (v, why) in comps.items()},
+            "explanation": explanation, "blocker": blocker}
+
+
+# ---------------------------------------------------------------- verification helpers
+
+
+def dedup_key(company_name: str, title: str, location: str | None) -> str:
+    t = re.sub(r"[^a-z0-9 ]", " ", (title or "").lower())
+    t = re.sub(r"\b(sr|senior|ii|iii|iv|remote|us|usa|hybrid|contract|ft)\b", " ", t)
+    t = " ".join(t.split())
+    loc = "remote" if re.search(r"remote", (location or ""), re.I) else (location or "").lower().split(",")[0].strip()
+    return f"{normalize_company_name(company_name)}|{t}|{loc}"

@@ -1,0 +1,55 @@
+{"title": "QA Architect", "expected": "qa_architecture"}
+{"title": "Senior Test Architect", "expected": "qa_architecture"}
+{"title": "Principal SDET", "expected": "qa_architecture"}
+{"title": "Staff Software Engineer in Test", "expected": "qa_architecture"}
+{"title": "Software Development Engineer in Test II", "expected": "qa_architecture"}
+{"title": "Automation Architect", "expected": "qa_architecture"}
+{"title": "Quality Engineering Lead", "expected": "qa_architecture"}
+{"title": "Senior QA Automation Engineer", "expected": "qa_architecture"}
+{"title": "Test Automation Engineer (Playwright)", "expected": "qa_architecture"}
+{"title": "Lead QA Engineer - Payments", "expected": "qa_architecture"}
+{"title": "AI QA Engineer", "expected": "ai_quality"}
+{"title": "AI Test Architect", "expected": "ai_quality"}
+{"title": "LLM Evaluation Engineer", "expected": "ai_quality"}
+{"title": "AI Evaluation Engineer", "expected": "ai_quality"}
+{"title": "AI Quality Engineer", "expected": "ai_quality"}
+{"title": "AI Reliability Engineer", "expected": "ai_quality"}
+{"title": "Agentic AI Tester", "expected": "ai_quality"}
+{"title": "Evals Engineer", "expected": "ai_quality"}
+{"title": "AI Engineer", "expected": "ai_engineering"}
+{"title": "Applied AI Engineer", "expected": "ai_engineering"}
+{"title": "Generative AI Engineer", "expected": "ai_engineering"}
+{"title": "Senior LLM Engineer", "expected": "ai_engineering"}
+{"title": "Agentic AI Engineer", "expected": "ai_engineering"}
+{"title": "AI Agent Developer", "expected": "ai_engineering"}
+{"title": "RAG Engineer", "expected": "ai_engineering"}
+{"title": "AI Automation Engineer", "expected": "ai_engineering"}
+{"title": "Data Quality Engineer", "expected": "data_quality"}
+{"title": "Data Test Architect", "expected": "data_quality"}
+{"title": "ETL Test Lead", "expected": "data_quality"}
+{"title": "Data Validation Analyst", "expected": "data_quality"}
+{"title": "Senior DevOps Engineer", "expected": "devops"}
+{"title": "CI/CD Automation Engineer", "expected": "devops"}
+{"title": "Build and Release Engineer", "expected": "devops"}
+{"title": "Software Engineer", "expected": null}
+{"title": "Senior Backend Engineer (Go)", "expected": null}
+{"title": "Sales Engineer", "expected": null}
+{"title": "Account Executive, Enterprise", "expected": null}
+{"title": "Marketing Automation Manager", "expected": null}
+{"title": "Quality Control Technician", "expected": null}
+{"title": "Supplier Quality Engineer", "expected": null}
+{"title": "Hardware Test Engineer", "expected": null}
+{"title": "Manufacturing Quality Engineer", "expected": null}
+{"title": "Clinical Research Associate", "expected": null}
+{"title": "Product Designer", "expected": null}
+{"title": "Technical Recruiter", "expected": null}
+{"title": "Customer Success Manager", "expected": null}
+{"title": "Frontier Agent Engineering Manager", "expected": null}
+{"title": "Machine Learning Researcher", "expected": null}
+{"title": "QA Intern", "expected": null}
+{"title": "Data Engineer", "expected": null}
+{"title": "Senior RF Test Engineer", "expected": null, "origin": "live run 2026-12-16"}
+{"title": "Firmware Validation Engineer", "expected": null}
+{"title": "Head of Security Engineering & Operations", "expected": null, "origin": "live run 2026-12-16"}
+{"title": "Senior Software Engineer, Quality Engineering", "expected": "qa_architecture", "origin": "live run 2026-12-16"}
+{"title": "Quality Engineer", "expected": "qa_architecture", "origin": "live run 2026-12-16"}

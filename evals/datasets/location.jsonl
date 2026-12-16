@@ -1,0 +1,23 @@
+{"location": "Remote - US", "expected": {"workplace": "remote", "is_us": true, "is_dfw": false}}
+{"location": "Plano, TX", "expected": {"workplace": "onsite", "is_us": true, "is_dfw": true}}
+{"location": "Dallas, Texas (Hybrid)", "expected": {"workplace": "hybrid", "is_us": true, "is_dfw": true}}
+{"location": "Frisco, TX", "expected": {"workplace": "onsite", "is_us": true, "is_dfw": true}}
+{"location": "San Francisco, CA", "expected": {"workplace": "onsite", "is_us": true, "is_dfw": false}}
+{"location": "New York, NY | Remote", "expected": {"workplace": "remote", "is_us": true, "is_dfw": false}}
+{"location": "London, UK", "expected": {"workplace": "onsite", "is_us": false}}
+{"location": "Bengaluru, Karnataka, India", "expected": {"workplace": "onsite", "is_us": false}}
+{"location": "Toronto, Ontario, Canada", "expected": {"workplace": "onsite", "is_us": false}}
+{"location": "REMOTE (EU)", "expected": {"workplace": "remote", "is_us": false}}
+{"location": "Remote (CET / UTC+1)", "expected": {"workplace": "remote", "is_us": false}}
+{"location": "Remote", "expected": {"workplace": "remote", "is_us": null}}
+{"location": "United States", "expected": {"is_us": true}}
+{"location": "Austin, TX or Remote (US)", "expected": {"workplace": "remote", "is_us": true}}
+{"location": "Kuwait City, Kuwait", "expected": {"is_us": false}}
+{"location": "Irving, TX (on-site)", "expected": {"workplace": "onsite", "is_us": true, "is_dfw": true}}
+{"location": "Seattle, WA; Vancouver, BC", "expected": {"is_us": true}}
+{"location": "Richardson, Texas", "expected": {"is_us": true, "is_dfw": true}}
+{"location": "Remote - Americas", "expected": {"workplace": "remote", "is_us": true}}
+{"location": "Berlin, Germany (Hybrid)", "expected": {"workplace": "hybrid", "is_us": false}}
+{"location": "Bangkok, Thailand | ONSITE (hybrid, 2 days/week in office)", "expected": {"workplace": "hybrid", "is_us": false}, "origin": "live run 2026-12-16"}
+{"location": "Global Anywhere", "expected": {"workplace": "remote", "is_us": null}, "origin": "live run 2026-12-16"}
+{"location": "Lehi, Utah, Open to Remote", "expected": {"workplace": "remote", "is_us": true}, "origin": "live run 2026-12-16"}

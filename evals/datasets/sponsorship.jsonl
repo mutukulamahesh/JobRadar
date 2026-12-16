@@ -1,0 +1,32 @@
+{"id": "s01", "text": "We are unable to sponsor or take over sponsorship of an employment visa at this time.", "expected": "explicit_no"}
+{"id": "s02", "text": "Applicants must be authorized to work in the United States without the need for current or future visa sponsorship.", "expected": "explicit_no", "flags": ["no_future_sponsorship"]}
+{"id": "s03", "text": "Visa sponsorship is available for this position.", "expected": "explicit_yes"}
+{"id": "s04", "text": "We sponsor visas! We are happy to support H-1B transfers and new applications.", "expected": "explicit_yes"}
+{"id": "s05", "text": "This role is not eligible for visa sponsorship.", "expected": "explicit_no"}
+{"id": "s06", "text": "We can't sponsor new visas, but H-1B transfers are considered.", "expected": "conditional_transfer"}
+{"id": "s07", "text": "Sponsorship may be considered for exceptional candidates.", "expected": "conditional_transfer"}
+{"id": "s08", "text": "US Citizens or Green Card holders only.", "expected": "explicit_no", "flags": ["citizenship_required"]}
+{"id": "s09", "text": "Must be a U.S. citizen due to government contract requirements.", "expected": "explicit_no", "flags": ["citizenship_required"]}
+{"id": "s10", "text": "Active Secret clearance required. This position supports a federal program.", "expected": "unknown", "flags": ["clearance_required"]}
+{"id": "s11", "text": "We are an equal opportunity employer and value diversity at our company.", "expected": "unknown"}
+{"id": "s12", "text": "Benefits include medical, dental and a 401k match. Hybrid in Austin, TX.", "expected": "unknown"}
+{"id": "s13", "text": "Visa sponsorship: Yes", "expected": "explicit_yes"}
+{"id": "s14", "text": "We do not offer visa sponsorship for this role.", "expected": "explicit_no"}
+{"id": "s15", "text": "Unfortunately, we are not able to provide immigration sponsorship now or in the future.", "expected": "explicit_no", "flags": ["no_future_sponsorship"]}
+{"id": "s16", "text": "We will sponsor H-1B visas. Candidates must be authorized to work without sponsorship.", "expected": "conflicting"}
+{"id": "s17", "text": "No H1B, no OPT. USC/GC only.", "expected": "explicit_no", "flags": ["citizenship_required"]}
+{"id": "s18", "text": "Open to H-1B transfer candidates.", "expected": "conditional_transfer"}
+{"id": "s19", "text": "This company offers H-1B sponsorship and green card sponsorship for qualified engineers.", "expected": "explicit_yes", "flags": ["gc_sponsorship_mentioned"]}
+{"id": "s20", "text": "Candidates requiring sponsorship will be considered on a case-by-case basis.", "expected": "conditional_transfer"}
+{"id": "s21", "text": "Sponsorship is not available for this role.", "expected": "explicit_no"}
+{"id": "s22", "text": "You must be eligible to work in the US. We are unable to support visa sponsorship.", "expected": "explicit_no"}
+{"id": "s23", "text": "Ability to obtain a Public Trust clearance is required.", "expected": "unknown", "flags": ["clearance_required"]}
+{"id": "s24", "text": "We're open to sponsoring visas for the right candidate.", "expected": "explicit_yes"}
+{"id": "s25", "text": "Must be legally authorized to work in the U.S. Sponsorship will not be provided.", "expected": "explicit_no"}
+{"id": "s26", "text": "The salary range for this role is $150,000 - $190,000. Remote in the US.", "expected": "unknown"}
+{"id": "s27", "text": "Relocation assistance and visa sponsorship provided.", "expected": "explicit_yes"}
+{"id": "s28", "text": "Due to client requirements, we cannot work with H1B candidates. No third parties.", "expected": "explicit_no"}
+{"id": "s29", "text": "We are happy to sponsor visas for strong candidates and support the green card process.", "expected": "explicit_yes", "flags": ["gc_sponsorship_mentioned"]}
+{"id": "s30", "text": "Work authorization: we do not sponsor work visas, now or in the future.", "expected": "explicit_no", "flags": ["no_future_sponsorship"]}
+{"id": "s31", "text": "Our team works across time zones; we hire globally through our employer of record.", "expected": "unknown"}
+{"id": "s32", "text": "Top Secret / SCI clearance with polygraph required.", "expected": "unknown", "flags": ["clearance_required"]}

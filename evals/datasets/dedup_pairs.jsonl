@@ -1,0 +1,10 @@
+{"a": {"company": "Acme Analytics", "title": "Senior SDET", "location": "Remote - US"}, "b": {"company": "Acme Analytics, Inc.", "title": "SDET", "location": "Remote"}, "expected_dup": true}
+{"a": {"company": "Acme Analytics", "title": "QA Architect", "location": "Dallas, TX"}, "b": {"company": "Acme Analytics", "title": "QA Architect", "location": "Dallas, Texas"}, "expected_dup": true}
+{"a": {"company": "Acme Analytics", "title": "QA Architect (Remote)", "location": "Remote US"}, "b": {"company": "ACME ANALYTICS LLC", "title": "QA Architect", "location": "Remote"}, "expected_dup": true}
+{"a": {"company": "Acme Analytics", "title": "QA Architect", "location": "Dallas, TX"}, "b": {"company": "Acme Analytics", "title": "QA Architect", "location": "New York, NY"}, "expected_dup": false}
+{"a": {"company": "Acme Analytics", "title": "QA Architect", "location": "Remote"}, "b": {"company": "Globex", "title": "QA Architect", "location": "Remote"}, "expected_dup": false}
+{"a": {"company": "Acme Analytics", "title": "Senior SDET", "location": "Remote"}, "b": {"company": "Acme Analytics", "title": "Staff SDET", "location": "Remote"}, "expected_dup": false}
+{"a": {"company": "Acme Analytics", "title": "AI Engineer", "location": "Remote"}, "b": {"company": "Acme Analytics", "title": "AI Engineer II", "location": "Remote"}, "expected_dup": true}
+{"a": {"company": "Contoso", "title": "DevOps Engineer", "location": "Austin, TX"}, "b": {"company": "Contoso", "title": "Senior DevOps Engineer", "location": "Austin, TX"}, "expected_dup": true}
+{"a": {"company": "Contoso", "title": "Data Quality Engineer", "location": "Remote"}, "b": {"company": "Contoso", "title": "Data Engineer", "location": "Remote"}, "expected_dup": false}
+{"a": {"company": "Contoso", "title": "SDET - Contract", "location": "Remote"}, "b": {"company": "Contoso", "title": "SDET", "location": "Remote"}, "expected_dup": true}

@@ -1,0 +1,8 @@
+{"text": "Build test automation frameworks with Playwright and TypeScript; API testing with REST Assured; CI/CD in GitHub Actions.", "expected": ["api_testing", "ci_cd", "framework_design", "github_actions", "playwright", "rest_assured", "typescript"]}
+{"text": "Experience evaluating LLMs (RAGAS, DeepEval), building RAG pipelines with LangChain and vector databases, Python.", "expected": ["langchain", "llm", "llm_evaluation", "python", "rag"]}
+{"text": "Validate ETL pipelines in Snowflake and Databricks using SQL and Great Expectations; Airflow orchestration.", "expected": ["airflow_dbt", "data_quality_tools", "data_warehouse", "etl_testing", "spark", "sql"]}
+{"text": "Kubernetes, Terraform, AWS, Jenkins pipelines, Docker, Linux shell scripting.", "expected": ["aws", "docker", "jenkins", "kubernetes", "linux", "terraform"]}
+{"text": "Performance testing using JMeter and k6; mobile automation with Appium.", "expected": ["appium", "mobile_testing", "performance_testing"]}
+{"text": "Java and Selenium WebDriver with TestNG and Cucumber BDD.", "expected": ["bdd_cucumber", "java", "selenium", "testng_junit"]}
+{"text": "We use JavaScript and Node.js everywhere; tests run in Jest.", "expected": ["javascript"], "must_not": ["java"]}
+{"text": "Design multi-agent systems with LangGraph; prompt engineering; LLM-as-a-judge evaluation.", "expected": ["agents", "llm", "llm_evaluation", "prompt_engineering"]}

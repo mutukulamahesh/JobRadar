@@ -1,0 +1,183 @@
+"""Shared dashboard helpers: data access + the reusable job table (filters, CSV, shortlist, details)."""
+
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import pandas as pd  # noqa: E402
+import streamlit as st  # noqa: E402
+from sqlalchemy import select, text  # noqa: E402
+
+from radar.db import get_engine, session_scope  # noqa: E402
+from radar.models import Application, ApplicationEvent, Job, JobMatch, utcnow  # noqa: E402
+
+APP_STATUSES = ["discovered", "shortlisted", "application_prepared", "applied", "recruiter_contacted", "screening",
+                "interview", "offer", "rejected", "withdrawn"]
+
+
+def page(title: str, icon: str = "📡") -> None:
+    st.set_page_config(page_title=f"{title} · Opportunity Radar", page_icon=icon, layout="wide")
+    st.title(title)
+
+
+def q(sql: str, **params) -> pd.DataFrame:
+    with get_engine().connect() as c:
+        return pd.read_sql(text(sql), c, params=params)
+
+
+def scalar(sql: str, **params):
+    with get_engine().connect() as c:
+        return c.execute(text(sql), params).scalar()
+
+
+@st.cache_data(ttl=20)
+def load_jobs(track: str | None = None) -> pd.DataFrame:
+    where = "WHERE j.status = 'open' AND j.is_primary = 1" + (" AND j.track = :track" if track else "")
+    df = q(f"""
+        SELECT j.id, j.score, j.title, j.company_name AS company, j.track, j.arrangement, j.location, j.workplace,
+               j.is_us, j.is_dfw, j.salary_min, j.salary_max, j.rate_min, j.rate_max, j.comp_text, j.duration,
+               j.sponsorship_status AS h1b_job, c.sponsor_status AS h1b_employer, c.perm_history AS perm,
+               c.team_size, c.funding_stage, j.role_family, j.best_profile, j.match_score, j.posted_at,
+               j.first_seen_at, j.apply_url, j.source, j.eligibility_blocker AS blocker, j.verification_status AS verified,
+               j.contact_email, a.status AS app_status
+        FROM job j LEFT JOIN company c ON c.id = j.company_id LEFT JOIN application a ON a.job_id = j.id
+        {where} ORDER BY j.score DESC NULLS LAST""", **({"track": track} if track else {}))
+    for col in ("posted_at", "first_seen_at"):
+        df[col] = pd.to_datetime(df[col])
+    df["comp"] = df.apply(_comp_label, axis=1)
+    df["posted"] = df["posted_at"].fillna(df["first_seen_at"])
+    df["date_basis"] = df["posted_at"].notna().map({True: "posted", False: "first seen"})
+    return df
+
+
+def _comp_label(r) -> str:
+    if pd.notna(r.get("rate_min")):
+        hi = r["rate_max"] if pd.notna(r["rate_max"]) else r["rate_min"]
+        return f"${r['rate_min']:.0f}-{hi:.0f}/hr"
+    if pd.notna(r.get("salary_min")):
+        hi = r["salary_max"] if pd.notna(r["salary_max"]) else r["salary_min"]
+        return f"${r['salary_min'] / 1000:.0f}K-{hi / 1000:.0f}K"
+    return ""
+
+
+def filters(df: pd.DataFrame, key: str) -> pd.DataFrame:
+    c1, c2, c3, c4, c5 = st.columns([3, 1, 2, 2, 2])
+    term = c1.text_input("Search title / company / location", key=f"{key}_q")
+    min_score = c2.number_input("Min score", 0, 100, 0, 5, key=f"{key}_min")
+    where = c3.multiselect("Workplace", ["remote", "hybrid", "onsite", "unknown"], key=f"{key}_wp")
+    within = c4.selectbox("Posted / seen within", ["any", "24h", "48h", "7d", "30d"], index=0, key=f"{key}_age")
+    show_blocked = c5.checkbox("Show ineligible (blocked)", value=False, key=f"{key}_blk")
+    c6, c7, c8 = st.columns([2, 2, 4])
+    dfw = c6.checkbox("DFW only", key=f"{key}_dfw")
+    us_only = c7.checkbox("Exclude non-US", value=True, key=f"{key}_us")
+    fams = c8.multiselect("Role family", sorted(df["role_family"].dropna().unique()), key=f"{key}_fam")
+    out = df
+    if term:
+        m = out["title"].str.contains(term, case=False, na=False) | out["company"].str.contains(term, case=False, na=False) \
+            | out["location"].fillna("").str.contains(term, case=False)
+        out = out[m]
+    out = out[out["score"].fillna(0) >= min_score]
+    if where:
+        out = out[out["workplace"].isin(where)]
+    if within != "any":
+        hours = {"24h": 24, "48h": 48, "7d": 168, "30d": 720}[within]
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)
+        out = out[out["posted"] >= cutoff]
+    if not show_blocked:
+        out = out[out["blocker"].isna()]
+    if dfw:
+        out = out[out["is_dfw"] == 1]
+    if us_only:
+        out = out[out["is_us"] != 0]
+    if fams:
+        out = out[out["role_family"].isin(fams)]
+    return out
+
+
+def job_table(df: pd.DataFrame, key: str, track: str | None = None) -> None:
+    view = filters(df, key)
+    st.caption(f"{len(view)} of {len(df)} open opportunities · dates are UTC · 'first seen' means the posting date is unverified")
+    cols = ["score", "title", "company", "comp", "location", "workplace", "arrangement" if track != "fulltime" else "h1b_job",
+            "h1b_employer" if track != "contract" else "duration", "posted", "date_basis", "best_profile", "source",
+            "verified", "app_status", "blocker", "apply_url"]
+    if track is None:
+        cols.insert(3, "track")
+    cols = list(dict.fromkeys(cols))
+    event = st.dataframe(
+        view[cols], key=f"{key}_table", hide_index=True, width="stretch", on_select="rerun",
+        selection_mode="multi-row", height=520,
+        column_config={
+            "score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.0f"),
+            "apply_url": st.column_config.LinkColumn("Apply", display_text="open ↗"),
+            "posted": st.column_config.DatetimeColumn("Posted/seen", format="MMM D HH:mm"),
+            "h1b_job": "H-1B (job text)", "h1b_employer": "H-1B (employer history)", "best_profile": "Best resume",
+        })
+    sel = [int(view.iloc[i]["id"]) for i in event.selection.rows] if event and event.selection else []
+    b1, b2, _ = st.columns([1, 1, 4])
+    b2.download_button("Export CSV", view[cols].to_csv(index=False).encode(), f"{key}_jobs.csv", "text/csv", key=f"{key}_csv")
+    if sel and b1.button(f"Shortlist {len(sel)} selected", key=f"{key}_short", type="primary"):
+        added = shortlist(sel)
+        st.success(f"Added {added} to the application tracker ({len(sel) - added} already tracked).")
+        load_jobs.clear()
+    if len(sel) == 1:
+        job_detail(sel[0])
+
+
+def shortlist(job_ids: list[int]) -> int:
+    added = 0
+    with session_scope() as s:
+        for jid in job_ids:
+            if s.scalars(select(Application).where(Application.job_id == jid)).first():
+                continue  # duplicate-application guard
+            job = s.get(Job, jid)
+            app = Application(job_id=jid, status="shortlisted", profile=job.best_profile)
+            s.add(app)
+            s.flush()
+            s.add(ApplicationEvent(application_id=app.id, from_status=None, to_status="shortlisted"))
+            added += 1
+    return added
+
+
+def job_detail(job_id: int) -> None:
+    with session_scope() as s:
+        j = s.get(Job, job_id)
+        matches = list(s.scalars(select(JobMatch).where(JobMatch.job_id == job_id).order_by(JobMatch.total.desc())))
+        st.subheader(f"{j.title} · {j.company_name}")
+        st.markdown(f"**Why this score:** {j.score_explanation}")
+        c1, c2, c3 = st.columns(3)
+        c1.markdown(f"**Track:** {j.track} · **Arrangement:** {j.arrangement}\n\n**Location:** {j.location or '-'} ({j.workplace})"
+                    f"\n\n**Comp:** {j.comp_text or 'not stated'} · **Duration:** {j.duration or '-'}")
+        c2.markdown(f"**Job sponsorship status:** `{j.sponsorship_status}`\n\n**Flags:** {j.sponsorship_flags or '-'}"
+                    f"\n\n**Verification:** {j.verification_status} ({j.confidence}) {'; '.join(j.verification_notes or [])}")
+        c3.markdown(f"**Source:** {j.source} · [posting]({j.source_url or j.apply_url})\n\n**Contact:** {j.contact_name or ''} {j.contact_email or ''} {j.contact_phone or ''}"
+                    f"\n\n**Posted:** {j.posted_at or 'unverified'} · **First seen:** {j.first_seen_at:%Y-%m-%d %H:%M} UTC")
+        if j.sponsorship_evidence:
+            st.markdown("**Sponsorship evidence (exact text):**")
+            for e in j.sponsorship_evidence:
+                st.markdown(f"- `{e['rule']}`: “{e['text']}”")
+        if matches:
+            st.markdown("**Resume match by profile:**")
+            st.dataframe(pd.DataFrame([{"profile": m.profile, "score": round(m.total, 2), "matched": ", ".join(m.matched_skills),
+                                        "missing": ", ".join(m.missing_skills)} for m in matches]), hide_index=True, width="stretch")
+        with st.expander("Job description"):
+            st.text((j.description_text or "")[:12000])
+
+
+def fmt_ago(ts) -> str:
+    if ts is None or (isinstance(ts, float) and pd.isna(ts)) or ts is pd.NaT:
+        return "never"
+    ts = pd.to_datetime(ts)
+    d = utcnow() - ts.to_pydatetime()
+    if d.total_seconds() < 0:
+        return f"in {int(-d.total_seconds() // 60)}m"
+    if d < timedelta(hours=1):
+        return f"{int(d.total_seconds() // 60)}m ago"
+    if d < timedelta(days=2):
+        return f"{d.total_seconds() / 3600:.1f}h ago"
+    return f"{d.days}d ago"

@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets
+.env
+*.env
+!.env.example
+
+# Personal and generated data (never commit)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.parquet
+*.xlsx
+*.csv
+!evals/datasets/*.csv
+resumes/
+*.pdf
+*.docx
+*.eml
+
+# IDE
+.vscode/
+.idea/

@@ -1,0 +1,20 @@
+{"a": "Acme Analytics, Inc.", "b": "ACME ANALYTICS INC", "expected_same": true}
+{"a": "Acme Analytics LLC", "b": "Acme Analytics", "expected_same": true}
+{"a": "The Northwind Group", "b": "Northwind Group, LLC", "expected_same": true}
+{"a": "Contoso Ltd.", "b": "CONTOSO LIMITED", "expected_same": true}
+{"a": "Globex Corporation", "b": "Globex Corp.", "expected_same": true}
+{"a": "Fabrikam Software Inc d/b/a FabrikamAI", "b": "Fabrikam Software", "expected_same": true}
+{"a": "Initech & Partners", "b": "Initech and Partners", "expected_same": true}
+{"a": "Umbrella Health Technologies, Inc.", "b": "Umbrella Health Technologies", "expected_same": true}
+{"a": "Apex Systems", "b": "Apex Systems Software Inc", "expected_same": false}
+{"a": "Acme", "b": "Acme Analytics", "expected_same": false}
+{"a": "Northwind Data", "b": "Northwind Labs", "expected_same": false}
+{"a": "Contoso Health", "b": "Contoso Financial", "expected_same": false}
+{"a": "Globex Consulting Services", "b": "Globex", "expected_same": false}
+{"a": "Infinite Loop Technologies", "b": "Infinite Loop Tech", "expected_same": false}
+{"a": "Summit AI", "b": "Summit AI Labs", "expected_same": false}
+{"a": "Blue Harbor Software Holdings LLC", "b": "Blue Harbor Software", "expected_same": true}
+{"a": "Red Rock Solutions Inc", "b": "Red Rock Solution Inc", "expected_same": false}
+{"a": "Vertex Cloud, Inc.", "b": "VERTEX CLOUD INC.", "expected_same": true}
+{"a": "Polaris Data Systems", "b": "Polaris Systems", "expected_same": false}
+{"a": "Kestrel.ai", "b": "Kestrel AI", "expected_same": true}
