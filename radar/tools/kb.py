@@ -84,6 +84,31 @@ def _find_company(s, *, norm: str, domain: str | None, fein: str | None, state: 
     return None, 0.0, "none"
 
 
+GOV_SOURCES = {"lca", "perm", "uscis"}
+# company fields that feed ranking: a change must trigger rescoring of the company's open jobs
+RANKING_FIELDS = {"sponsor_status", "sponsor_link_confidence", "perm_history", "team_size", "funding_stage",
+                  "is_staffing_likely", "industry", "description"}
+
+
+def mark_company_jobs_for_rescoring(s, company_ids) -> int:
+    ids = [i for i in set(company_ids) if i]
+    if not ids:
+        return 0
+    return s.query(Job).filter(Job.company_id.in_(ids), Job.status == "open").update(
+        {Job.needs_scoring: True}, synchronize_session=False)
+
+
+def _name_only_is_safe(s, company: Company, norm: str, source: str) -> bool:
+    """A bare name match may only reuse a record when no sponsorship data is involved and the same source
+    already used that exact name (e.g. the same HN employer posting again). Government records and any
+    company carrying sponsorship history never link on name alone: a wrong link would show another
+    employer's H-1B history as this one's."""
+    if source in GOV_SOURCES or (company.sponsor_status or "unknown") != "unknown":
+        return False
+    return s.scalars(select(CompanyAlias).where(CompanyAlias.company_id == company.id, CompanyAlias.normalized == norm,
+                                                CompanyAlias.source == source)).first() is not None
+
+
 @tool("kb.upsert_company", category="kb", description="Create or enrich a company with identity resolution", log_calls=False)
 def upsert_company(ctx, *, name: str, source: str, website: str | None = None, fein: str | None = None,
                    state: str | None = None, fields: dict[str, Any] | None = None, alias: str | None = None) -> dict:
@@ -92,6 +117,9 @@ def upsert_company(ctx, *, name: str, source: str, website: str | None = None, f
     domain = domain_of(website)
     with session_scope() as s:
         company, conf, how = _find_company(s, norm=norm, domain=domain, fein=fein, state=state)
+        uncertain_match = None
+        if company is not None and how == "name_only" and not _name_only_is_safe(s, company, norm, source):
+            uncertain_match, company = company, None  # keep separate; queue for human review below
         created = company is None
         if created:
             company = Company(name=name.strip(), normalized_name=norm, website=website, domain=domain,
@@ -99,7 +127,14 @@ def upsert_company(ctx, *, name: str, source: str, website: str | None = None, f
             s.add(company)
             s.flush()
             conf, how = 1.0, "new"
-            _maybe_merge_candidate(s, company)
+            if uncertain_match is not None:
+                how = "new_pending_review"
+                s.add(MergeCandidate(company_a=uncertain_match.id, company_b=company.id, score=100.0,
+                                     evidence={"a": uncertain_match.name, "b": company.name, "reason": "same normalized name only",
+                                               "a_sources": uncertain_match.sources, "b_source": source,
+                                               "b_fein": fein, "b_state": state}))
+            else:
+                _maybe_merge_candidate(s, company)
         else:
             if source not in (company.sources or []):
                 company.sources = list(company.sources or []) + [source]
@@ -107,9 +142,14 @@ def upsert_company(ctx, *, name: str, source: str, website: str | None = None, f
                 company.website, company.domain = website, domain
             if "career_priority" in fields:
                 company.career_priority = max(company.career_priority or 0, fields.pop("career_priority"))
+        changed_ranking = False
         for k, v in fields.items():
             if v is not None and hasattr(company, k) and (getattr(company, k) in (None, "", 0) or k in _OVERWRITE):
+                if getattr(company, k) != v and k in RANKING_FIELDS:
+                    changed_ranking = True
                 setattr(company, k, v)
+        if changed_ranking and not created:
+            mark_company_jobs_for_rescoring(s, [company.id])
         exists = s.scalars(select(CompanyAlias).where(
             CompanyAlias.company_id == company.id, CompanyAlias.normalized == norm,
             CompanyAlias.source == source, CompanyAlias.fein.is_(fein) if fein is None else CompanyAlias.fein == fein)).first()
@@ -120,6 +160,56 @@ def upsert_company(ctx, *, name: str, source: str, website: str | None = None, f
 
 _OVERWRITE = {"team_size", "funding_stage", "is_staffing_likely", "staffing_reason", "sponsor_status",
               "sponsor_summary", "perm_history", "sponsor_link_confidence", "yc_batch"}
+
+
+def merge_companies(keep_id: int, drop_id: int) -> dict:
+    """Human-approved merge: everything of `drop` moves to `keep`; sponsorship becomes a confirmed link."""
+    from radar.models import CareerBoard as CB, CompanyEvent, SponsorEvidence, SponsorStat
+
+    with session_scope() as s:
+        keep, drop = s.get(Company, keep_id), s.get(Company, drop_id)
+        if keep is None or drop is None or keep_id == drop_id:
+            return {"ok": False, "reason": "company not found"}
+        for model in (CB, Job, CompanyEvent):
+            s.query(model).filter(model.company_id == drop_id).update({model.company_id: keep_id}, synchronize_session=False)
+        keep_has_stats = s.query(SponsorStat).filter_by(company_id=keep_id).count() > 0
+        if not keep_has_stats:
+            s.query(SponsorStat).filter_by(company_id=drop_id).update({SponsorStat.company_id: keep_id}, synchronize_session=False)
+            s.query(SponsorEvidence).filter_by(company_id=drop_id).update({SponsorEvidence.company_id: keep_id}, synchronize_session=False)
+            if (drop.sponsor_status or "unknown") != "unknown":
+                keep.sponsor_status, keep.sponsor_summary, keep.perm_history = drop.sponsor_status, drop.sponsor_summary, drop.perm_history
+        if (keep.sponsor_status or "unknown") != "unknown":
+            keep.sponsor_link_confidence = 1.0  # user-confirmed identity
+        for a in s.scalars(select(CompanyAlias).where(CompanyAlias.company_id == drop_id)):
+            dup = s.scalars(select(CompanyAlias).where(CompanyAlias.company_id == keep_id, CompanyAlias.normalized == a.normalized,
+                                                       CompanyAlias.source == a.source)).first()
+            if dup is None:
+                a.company_id = keep_id
+            else:
+                s.delete(a)
+        keep.sources = sorted(set(keep.sources or []) | set(drop.sources or []))
+        for f in ("website", "domain", "team_size", "funding_stage", "hq_state", "hq_location", "industry", "description"):
+            if not getattr(keep, f) and getattr(drop, f):
+                setattr(keep, f, getattr(drop, f))
+        s.query(MergeCandidate).filter(or_(MergeCandidate.company_a == drop_id, MergeCandidate.company_b == drop_id)).delete(
+            synchronize_session=False)
+        s.flush()
+        s.delete(drop)
+        n = mark_company_jobs_for_rescoring(s, [keep_id])
+    return {"ok": True, "jobs_rescored": n}
+
+
+def resolve_merge_candidate(candidate_id: int, decision: str) -> dict:
+    """decision: 'merge' (b into a) or 'separate'."""
+    with session_scope() as s:
+        mc = s.get(MergeCandidate, candidate_id)
+        if mc is None:
+            return {"ok": False}
+        a, b = mc.company_a, mc.company_b
+        if decision != "merge":
+            mc.status = "separate"
+            return {"ok": True}
+    return merge_companies(a, b)
 
 
 def _maybe_merge_candidate(s, company: Company) -> None:
@@ -177,8 +267,7 @@ def upsert_board(ctx, *, company_id: int, ats: str, board_id: str, careers_url: 
 def boards_due(ctx, limit: int) -> list[dict]:
     with session_scope() as s:
         q = (select(CareerBoard, Company.name).join(Company, Company.id == CareerBoard.company_id)
-             .where(CareerBoard.enabled.is_(True), CareerBoard.validation_status != "rejected",
-                    CareerBoard.next_poll_at <= utcnow())
+             .where(_board_due_clause())
              .order_by(CareerBoard.next_poll_at).limit(limit))
         return [{"pk": b.id, "ats": b.ats, "board_id": b.board_id, "company_id": b.company_id, "company_name": n,
                  "interval": b.interval_minutes, "failures": b.consecutive_failures} for b, n in s.execute(q)]
@@ -187,8 +276,18 @@ def boards_due(ctx, limit: int) -> list[dict]:
 @tool("kb.count_boards_due", category="kb", description="How many boards are due", log_calls=False)
 def count_boards_due(ctx) -> int:
     with session_scope() as s:
-        return s.scalar(select(func.count(CareerBoard.id)).where(
-            CareerBoard.enabled.is_(True), CareerBoard.validation_status != "rejected", CareerBoard.next_poll_at <= utcnow())) or 0
+        return s.scalar(select(func.count(CareerBoard.id)).where(_board_due_clause())) or 0
+
+
+BOARD_RECHECK_DAYS = 7  # circuit-open (disabled) boards get one half-open trial poll after this long
+
+
+def _board_due_clause():
+    now = utcnow()
+    return and_(
+        CareerBoard.validation_status != "rejected",
+        or_(and_(CareerBoard.enabled.is_(True), CareerBoard.next_poll_at <= now),
+            and_(CareerBoard.enabled.is_(False), CareerBoard.last_polled_at < now - timedelta(days=BOARD_RECHECK_DAYS))))
 
 
 @tool("kb.count_companies_pending_careers", category="kb", description="Companies awaiting career discovery", log_calls=False)
@@ -206,6 +305,7 @@ def record_board_poll(ctx, board_pk: int, *, success: bool, total: int | None = 
         b.last_polled_at = now
         if success:
             b.last_success_at, b.consecutive_failures, b.last_error = now, 0, None
+            b.enabled = True  # recovered after a half-open trial
             b.last_job_total, b.last_relevant_total = total, relevant
             b.next_poll_at = now + timedelta(minutes=b.interval_minutes)
         else:

@@ -6,7 +6,9 @@ from sqlalchemy import or_, select
 
 from radar.config import config_hash
 from radar.db import session_scope
-from radar.models import Company, Job, JobMatch, JobScore
+from datetime import timedelta
+
+from radar.models import Company, Job, JobMatch, JobScore, utcnow
 from radar.runtime import AgentContext, AgentResult, tool
 from radar.tools.scoring import score_job
 
@@ -28,6 +30,14 @@ def job_dict(j: Job) -> dict:
                                         "sponsorship_flags", "role_family", "role_relevance")}
 
 
+def needs_rescore_clause(cfg: dict):
+    """New/changed jobs, jobs scored under another config, and jobs whose freshness has decayed since scoring."""
+    h = config_hash(cfg, "ranking", "tracks", "search", "profiles")
+    hours = float(cfg["ranking"].get("rescore_every_hours", 6))
+    return or_(Job.needs_scoring.is_(True), Job.scored_config.is_(None), Job.scored_config != h,
+               Job.scored_at.is_(None), Job.scored_at < utcnow() - timedelta(hours=hours))
+
+
 @tool("rank.score_pending", category="rank", description="Score jobs needing (re)scoring")
 def score_pending(ctx, rescore_all: bool = False) -> dict:
     cfg = ctx.cfg
@@ -36,7 +46,7 @@ def score_pending(ctx, rescore_all: bool = False) -> dict:
     with session_scope() as s:
         q = select(Job).where(Job.status == "open")
         if not rescore_all:
-            q = q.where(or_(Job.needs_scoring.is_(True), Job.scored_config.is_(None), Job.scored_config != h))
+            q = q.where(needs_rescore_clause(cfg))
         jobs = list(s.scalars(q))
         companies = {c.id: c for c in s.scalars(select(Company).where(Company.id.in_({j.company_id for j in jobs if j.company_id})))}
         for job in jobs:
@@ -49,6 +59,7 @@ def score_pending(ctx, rescore_all: bool = False) -> dict:
             changed = job.score != r["total"]
             job.score, job.score_components, job.score_explanation = r["total"], r["components"], r["explanation"]
             job.eligibility_blocker, job.scored_config, job.needs_scoring = r["blocker"], h, False
+            job.scored_at = utcnow()
             if changed:
                 s.add(JobScore(job_id=job.id, track=job.track, total=r["total"], components=r["components"],
                                explanation=r["explanation"], config_hash=h))

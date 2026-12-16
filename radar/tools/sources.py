@@ -76,23 +76,37 @@ def hn_post_kind(header: str, body: str) -> str:
 HN_ROLE = re.compile(r"engineer|developer|architect|\bsdet\b|\bqa\b|\btest|scientist|designer|manager|\blead\b|head of|"
                      r"director|analyst|devops|\bsre\b|programmer|specialist|consultant|founding|staff|principal", re.I)
 HN_LOC = re.compile(r"remote|onsite|on-site|hybrid|,\s*[A-Z]{2}\b|\b(US|USA|NYC|SF|EU|UK)\b|york|francisco|anywhere", re.I)
-HN_NOT_FIELD = re.compile(r"^\$|https?://|^\d|\bsalary\b|\bequity\b|\bbonus\b|\d+\s?k\b", re.I)
+# Not a title/location: pay, equity, links, bare domains, numbers (but "100% Remote" is a location)
+HN_NOT_FIELD = re.compile(r"^\$|[€£]\s?\d|https?://|www\.|^[\w-]+\.(?:com|io|ai|co|us|dev|app|org|net)\b|^\d(?![\d.]*\s*%)|"
+                          r"\bsalary\b|\bequity\b|\bbonus\b|\d+\s?k\b|\b(?:usd|eur|gbp)\b|citizen|clearance|\bvisa\b", re.I)
+HN_GLOBAL = re.compile(r"worldwide|\bglobal\b|anywhere", re.I)
+HN_PLACEHOLDER = re.compile(r"^\[[^\]]*\]$")
 
 
 def hn_header_fields(header: str) -> dict:
     """Company | Role | Location | tags... -> fields. Shared by ingest and re-parsing of stored posts."""
     from radar.tools.text import parse_location
 
-    segs = [s.strip() for s in re.split(r"\s*\|\s*", header) if s.strip()]
-    company = re.sub(r"\s*\(.*?\)\s*", " ", segs[0]).strip() if segs else "Unknown"
-    company = re.sub(r"https?://\S+", "", company).strip(" -–:") or (segs[0] if segs else "Unknown")
-    rest = [s for s in segs[1:] if s.lower() not in HN_TAGS]
+    # markdown emphasis and template placeholders ("[Location / Remote Policy]") are not fields
+    segs = [s.strip(" *_") for s in re.split(r"\s*\|\s*", header)]
+    segs = [s for s in segs if s and not HN_PLACEHOLDER.match(s)]
+    first = segs[0] if segs else "Unknown"
+    hiring = re.match(r"^(.*?)\s+(?:is\s+)?hiring\s*[:\-–]\s*(.+)$", first, re.I)  # "Acme Is Hiring: AI Engineers"
+    company = re.sub(r"\s*\(.*?\)\s*", " ", hiring.group(1) if hiring else first).strip()
+    company = re.sub(r"https?://\S+", "", company).strip(" -–:") or first
+    rest = ([hiring.group(2)] if hiring else []) + [s for s in segs[1:] if s.lower() not in HN_TAGS]
     candidates = [s for s in rest if not HN_NOT_FIELD.search(s)]
-    title = next((s for s in candidates if HN_ROLE.search(s) and len(s) <= 120), None) or (candidates[0] if candidates else header[:120])
-    # A location segment is short and either looks like one or names a place the location parser recognizes
-    # ("Bangkok, Thailand"), so non-US posts are not mistaken for US ones.
-    loc_segs = [s for s in candidates if s != title and len(s) <= 80
-                and (HN_LOC.search(s) or parse_location(s).is_us is not None)]
+
+    def is_loc(s: str) -> bool:
+        # short, and either looks like a location or names a place the gazetteer resolves ("Bangkok, Thailand")
+        return len(s) <= 80 and bool(HN_LOC.search(s) or parse_location(s).is_us is not None or HN_GLOBAL.search(s))
+
+    locish = {s for s in candidates if is_loc(s)}
+    title = (next((s for s in candidates if HN_ROLE.search(s) and len(s) <= 120 and s not in locish), None)
+             or next((s for s in candidates if HN_ROLE.search(s) and len(s) <= 120), None)
+             or next((s for s in candidates if s not in locish and len(s) <= 120), None)
+             or header[:120])
+    loc_segs = [s for s in candidates if s != title and s in locish]
     tags = {s.lower() for s in segs if s.lower() in HN_TAGS}
     up = header.upper()
     return {

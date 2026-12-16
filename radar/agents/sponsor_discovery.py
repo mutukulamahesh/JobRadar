@@ -85,43 +85,63 @@ def _run(ctx: AgentContext) -> AgentResult:
     if not files:
         msg = "no new government files" if known else f"awaiting files: download DOL/USCIS data into {INBOX}"
         return AgentResult(agent=NAME, status="success", summary=msg, metrics={"files_known": len(known), "awaiting_files": not known})
-    ingested, errors = 0, []
+    ingested, errors, done = 0, [], []
     for f in files:
         name = Path(f["path"]).name
+        base = {"path": f["path"], "kind": f["kind"] or "UNKNOWN", "fiscal_year": f["fiscal_year"]}
         if not f["kind"]:
-            ctx.call("kb.record_gov_file", path=f["path"], sha256=f["sha256"], kind="UNKNOWN", fiscal_year=None,
-                     rows=None, status="skipped", error="unrecognized file name (expect LCA_Disclosure_Data_FYxxxx, PERM_Disclosure_Data_FYxxxx, or USCIS hub export)")
+            ctx.call("kb.record_gov_file", sha256=f["sha256"], **base, rows=None, status="skipped", stage="detected",
+                     error="unrecognized file name (expect LCA_Disclosure_Data_FYxxxx_Qn, PERM_Disclosure_Data_FYxxxx_Qn, or a USCIS hub export)")
             continue
         try:
+            ctx.call("kb.record_gov_file", sha256=f["sha256"], **base, status="processing", stage="converting", error=None)
             res = ctx.call("gov.convert_file", f["path"], f["kind"], f["fiscal_year"], f["sha256"])
-            ctx.call("kb.record_gov_file", path=f["path"], sha256=f["sha256"], kind=f["kind"], fiscal_year=f["fiscal_year"],
-                     rows=res["rows"], status="ingested", error=None)
+            failed_checks = [k for k, v in res["validation"].items() if not v["ok"] and k != "fiscal year detected from file name"]
+            if failed_checks:
+                raise ValueError(f"validation failed: {', '.join(failed_checks)}")
+            ctx.call("kb.record_gov_file", sha256=f["sha256"], status="processing", stage="validated", rows=res["rows"],
+                     rows_accepted=res["rows_accepted"], rejected=res["rejected"], validation=res["validation"])
             ingested += 1
+            done.append(f["sha256"])
         except Exception as exc:  # noqa: BLE001 - one bad file must not stop the others
             errors.append(f"{name}: {exc}"[:500])
-            ctx.call("kb.record_gov_file", path=f["path"], sha256=f["sha256"], kind=f["kind"], fiscal_year=f["fiscal_year"],
-                     rows=None, status="failed", error=str(exc)[:2000])
+            ctx.call("kb.record_gov_file", sha256=f["sha256"], status="failed", error=str(exc)[:2000])
     if not ingested:
         return AgentResult(agent=NAME, status="failed" if errors else "success", summary=f"0 files ingested, {len(errors)} failed", errors=errors)
     fys = ctx.cfg["sources"]["gov_inbox"].get("fiscal_years", [2024, 2025, 2026])
-    directory = ctx.call("gov.rebuild_directory", fys)
-    targets = ctx.call("gov.sponsor_targets")
-    new_ids, created = [], 0
+    for h in done:
+        ctx.call("kb.record_gov_file", sha256=h, status="processing", stage="aggregating")
+    try:
+        directory = ctx.call("gov.rebuild_directory", fys)
+        targets = ctx.call("gov.sponsor_targets")
+    except Exception as exc:  # aggregation failed: mark the new files failed so they are retried
+        for h in done:
+            ctx.call("kb.record_gov_file", sha256=h, status="failed", error=f"aggregation: {exc}"[:2000])
+        raise
+    for h in done:
+        ctx.call("kb.record_gov_file", sha256=h, status="processing", stage="linking")
+    new_ids, created, pending_review, jobs_marked = [], 0, 0, 0
     for g in targets:
         status, summary = sponsor_status(g["stats"], max(fys))
         src = "lca" if any(s["program"] == "LCA" for s in g["stats"]) else "perm"
         res = ctx.call("kb.upsert_company", name=g["name"], source=src, fein=g["fein"], state=g["state"], alias=g.get("trade_name"),
                        fields={"hq_state": g["state"], "career_priority": g["priority"], "is_staffing_likely": g["staffing_likely"],
                                "staffing_reason": g["staffing_reason"]})
-        ctx.call("kb.update_company", res["company_id"], {
+        pending_review += res["match"] == "new_pending_review"
+        upd = ctx.call("kb.update_company", res["company_id"], {
             "sponsor_status": status, "sponsor_summary": summary[:500], "perm_history": g["perm_certified"] > 0,
             "sponsor_link_confidence": res["confidence"]})
+        jobs_marked += upd["jobs_marked"]
         ctx.call("kb.write_sponsor_records", res["company_id"], g["stats"], g["evidence"])
         if res["created"]:
             created += 1
             new_ids.append(res["company_id"])
+    for h in done:
+        ctx.call("kb.record_gov_file", sha256=h, status="ingested", stage="done")
     return AgentResult(
         agent=NAME, status="partial" if errors else "success",
-        summary=f"ingested {ingested} file(s); {len(targets)} sponsor employers with relevant titles ({created} new)",
+        summary=(f"ingested {ingested} file(s); {len(targets)} sponsor employers with relevant titles ({created} new, "
+                 f"{pending_review} name-only matches queued for review); {jobs_marked} open jobs marked for rescoring"),
         companies_discovered=created, new_company_ids=new_ids[:5000],
-        metrics={"files_ingested": ingested, "directory": directory, "targets": len(targets)}, errors=errors)
+        metrics={"files_ingested": ingested, "directory": directory, "targets": len(targets),
+                 "identity_pending_review": pending_review, "jobs_marked_for_rescoring": jobs_marked}, errors=errors)

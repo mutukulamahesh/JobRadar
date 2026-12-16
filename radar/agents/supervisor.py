@@ -6,7 +6,7 @@ so the Agent Operations timeline explains *why* an agent ran or was skipped.
 
 from __future__ import annotations
 
-from radar.agents.common import is_due
+from radar.agents.common import source_due
 from radar.runtime import AgentContext, AgentResult
 
 NAME = "supervisor"
@@ -38,7 +38,7 @@ def plan(ctx: AgentContext, forced: list[str]) -> tuple[list[str], dict[str, str
                     why_list.append(f"{key} disabled")
                     continue
                 st = ctx.call("kb.source_state", key)
-                due, why = is_due(st["last_success_at"], int(sc.get("interval_minutes", 60)), st["consecutive_failures"])
+                due, why = source_due(st, int(sc.get("interval_minutes", 60)))
                 due_any |= due
                 why_list.append(f"{key}: {why}")
             if due_any:

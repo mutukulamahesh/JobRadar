@@ -38,8 +38,34 @@ def get_engine() -> Engine:
         from radar import models  # noqa: F401  (register tables)
 
         models.Base.metadata.create_all(_engine)
+        _add_missing_columns(_engine, models.Base.metadata)
         _Session = sessionmaker(bind=_engine, expire_on_commit=False)
     return _engine
+
+
+def _add_missing_columns(engine: Engine, metadata) -> list[str]:
+    """Additive schema migration: create_all() never alters existing tables, so new nullable/defaulted
+    columns are added with ALTER TABLE. Never drops or changes existing columns."""
+    added = []
+    with engine.begin() as conn:
+        for table in metadata.sorted_tables:
+            have = {r[1] for r in conn.exec_driver_sql(f'PRAGMA table_info("{table.name}")')}
+            if not have:
+                continue
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col.type.compile(engine.dialect)}'
+                default = getattr(col.default, "arg", None)
+                if isinstance(default, bool):
+                    ddl += f" DEFAULT {int(default)}"
+                elif isinstance(default, (int, float)):
+                    ddl += f" DEFAULT {default}"
+                elif isinstance(default, str):
+                    ddl += " DEFAULT '" + default.replace("'", "''") + "'"
+                conn.exec_driver_sql(ddl)
+                added.append(f"{table.name}.{col.name}")
+    return added
 
 
 def reset_engine() -> None:

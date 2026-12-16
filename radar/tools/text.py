@@ -296,47 +296,6 @@ def classify_sponsorship(text: str, *, hn_visa_tag: bool = False) -> Sponsorship
 
 # ---------------------------------------------------------------- location
 
-US_STATES = {
-    "AL": "alabama", "AK": "alaska", "AZ": "arizona", "AR": "arkansas", "CA": "california", "CO": "colorado",
-    "CT": "connecticut", "DE": "delaware", "FL": "florida", "GA": "georgia", "HI": "hawaii", "ID": "idaho",
-    "IL": "illinois", "IN": "indiana", "IA": "iowa", "KS": "kansas", "KY": "kentucky", "LA": "louisiana",
-    "ME": "maine", "MD": "maryland", "MA": "massachusetts", "MI": "michigan", "MN": "minnesota",
-    "MS": "mississippi", "MO": "missouri", "MT": "montana", "NE": "nebraska", "NV": "nevada",
-    "NH": "new hampshire", "NJ": "new jersey", "NM": "new mexico", "NY": "new york", "NC": "north carolina",
-    "ND": "north dakota", "OH": "ohio", "OK": "oklahoma", "OR": "oregon", "PA": "pennsylvania",
-    "RI": "rhode island", "SC": "south carolina", "SD": "south dakota", "TN": "tennessee", "TX": "texas",
-    "UT": "utah", "VT": "vermont", "VA": "virginia", "WA": "washington", "WV": "west virginia",
-    "WI": "wisconsin", "WY": "wyoming", "DC": "district of columbia",
-}
-US_CITIES = ["new york", "nyc", "san francisco", "sf bay", "bay area", "seattle", "austin", "boston", "chicago",
-             "los angeles", "denver", "atlanta", "palo alto", "mountain view", "menlo park", "sunnyvale", "san jose",
-             "washington dc", "philadelphia", "miami", "portland", "san diego", "pittsburgh", "salt lake",
-             "dallas", "houston", "phoenix", "raleigh", "minneapolis", "detroit", "nashville", "charlotte"]
-NON_US = ["canada", "toronto", "vancouver", "montreal", "united kingdom", "uk", "london", "england", "ireland",
-          "dublin", "germany", "berlin", "munich", "france", "paris", "india", "bangalore", "bengaluru",
-          "hyderabad", "pune", "chennai", "singapore", "australia", "sydney", "japan", "tokyo", "netherlands",
-          "amsterdam", "spain", "madrid", "barcelona", "poland", "warsaw", "brazil", "mexico", "israel", "tel aviv",
-          "emea", "apac", "latam", "europe", "switzerland", "zurich", "sweden", "stockholm", "denmark", "portugal",
-          "lisbon", "philippines", "argentina", "colombia", "korea", "seoul", "china", "hong kong", "taiwan", "uae",
-          "dubai", "new zealand", "romania", "ukraine", "czech", "austria", "belgium", "italy", "milan", "norway",
-          "finland", "estonia", "lithuania", "nigeria", "kenya", "south africa", "egypt", "pakistan", "vietnam",
-          "eu", "cet", "cest", "gmt", "bst", "ist", "qatar", "doha", "saudi", "riyadh", "costa rica", "tallinn",
-          "karnataka", "delhi", "new delhi", "noida", "gurgaon", "gurugram", "mumbai", "kolkata", "uruguay", "chile",
-          "peru", "malaysia", "indonesia", "thailand", "turkey", "istanbul", "greece", "hungary", "budapest",
-          "bulgaria", "serbia", "croatia", "slovakia", "latvia", "cyprus", "malta", "luxembourg", "scotland", "wales",
-          "kuwait", "bahrain", "oman", "jordan", "lebanon", "morocco", "tunisia", "ghana", "ethiopia", "rwanda", "uganda",
-          "bangladesh", "sri lanka", "nepal", "cairo", "lagos", "nairobi", "cape town", "johannesburg", "abu dhabi",
-          "shanghai", "beijing", "shenzhen", "osaka", "manila", "jakarta", "kuala lumpur", "bangkok", "ho chi minh",
-          "hanoi", "sao paulo", "são paulo", "buenos aires", "bogota", "bogotá", "lima", "santiago", "montevideo",
-          "guadalajara", "mexico city", "ontario", "quebec", "british columbia", "alberta", "calgary", "ottawa",
-          "edinburgh", "manchester", "cambridge, uk", "oxford", "belfast", "cork", "galway", "krakow", "kraków",
-          "wroclaw", "prague", "vienna", "copenhagen", "oslo", "helsinki", "reykjavik", "athens", "rome", "turin",
-          "lyon", "hamburg", "frankfurt", "cologne", "rotterdam", "the hague", "brussels", "antwerp", "geneva",
-          "lausanne", "basel", "porto", "valencia", "seville", "bucharest", "sofia", "kyiv", "kiev", "minsk",
-          "vilnius", "riga", "auckland", "wellington", "melbourne", "brisbane", "perth", "adelaide", "canberra"]
-NON_US_TZ = re.compile(r"\butc\s*[+]\s*\d|\bgmt\s*[+]\s*\d", re.I)
-
-
 @dataclass
 class LocationInfo:
     workplace: str  # remote | hybrid | onsite | unknown
@@ -362,20 +321,11 @@ def parse_location(location: str | None, extra_text: str = "", cfg: dict | None 
         workplace = "unknown"
     local = [c.lower() for c in (cfg or {}).get("search", {}).get("local_cities", ["Dallas", "Plano", "Frisco", "Irving", "Richardson"])]
     is_dfw = any(re.search(rf"\b{re.escape(c)}\b", low) for c in local) or bool(re.search(r"\bdfw\b|dallas[- ]fort worth", low))
-    us_hit = bool(
-        re.search(r"\b(united states|usa|u\.s\.a?\.?|us only|us-based|us based|\bus\b|remote[- ,(]*us\b|americas|north america)", low)
-        or any(re.search(rf",\s*{abbr}\b", loc) for abbr in US_STATES)
-        or any(re.search(rf"\b{name}\b", low) for name in US_STATES.values() if name not in ("washington", "georgia"))
-        or any(c in low for c in US_CITIES)
-        or is_dfw
-    )
-    non_us_hit = any(re.search(rf"\b{re.escape(c)}\b", low) for c in NON_US) or bool(NON_US_TZ.search(low))
-    if us_hit:
-        is_us: bool | None = True
-    elif non_us_hit:
-        is_us = False
-    else:
-        is_us = None
+    # US eligibility comes from the offline gazetteer (radar.tools.geo): True = a US place / US-remote,
+    # False = only non-US places resolved, None = unknown (bare "Remote", worldwide, ambiguous city names).
+    from radar.tools.geo import resolve
+
+    is_us = True if is_dfw else resolve(loc).is_us
     return LocationInfo(workplace, is_us, is_dfw)
 
 

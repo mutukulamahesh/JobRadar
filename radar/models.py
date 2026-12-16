@@ -119,9 +119,17 @@ class GovFile(Base):
     kind: Mapped[str] = mapped_column(String(20))  # LCA | PERM | USCIS
     fiscal_year: Mapped[int | None] = mapped_column(Integer)
     rows: Mapped[int | None] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(20))  # ingested | failed | skipped
+    status: Mapped[str] = mapped_column(String(20))  # processing | ingested | failed | skipped
     error: Mapped[str | None] = mapped_column(Text)
     ingested_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # import visibility + safe retry
+    stage: Mapped[str | None] = mapped_column(String(30))  # detected|converting|validating|aggregating|linking|done
+    attempts: Mapped[int] = mapped_column(Integer, default=1)
+    retry_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    rows_accepted: Mapped[int | None] = mapped_column(Integer)
+    rejected: Mapped[dict] = mapped_column(JSON, default=dict)  # reason -> count
+    validation: Mapped[dict] = mapped_column(JSON, default=dict)  # check -> {ok, detail}
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class CompanyEvent(Base):
@@ -225,6 +233,14 @@ class Job(Base):
     eligibility_blocker: Mapped[str | None] = mapped_column(String(100))
     scored_config: Mapped[str | None] = mapped_column(String(32))
     needs_scoring: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    scored_at: Mapped[datetime | None] = mapped_column(DateTime)  # freshness decays: periodic rescoring
+    match_basis: Mapped[str | None] = mapped_column(String(20))  # resume | template
+    # availability is separate from verification: was the opening itself confirmed, and how?
+    availability: Mapped[str] = mapped_column(String(20), default="unchecked")  # live_ats|link_live|link_blocked|dead|unchecked
+    availability_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    link_http_status: Mapped[int | None] = mapped_column(Integer)
+    c2c_status: Mapped[str | None] = mapped_column(String(20))  # confirmed | excluded | unconfirmed (contract track)
+    message_ref: Mapped[str | None] = mapped_column(String(300))  # original email reference (provider:id)
 
 
 class JobMatch(Base):
@@ -241,6 +257,7 @@ class JobMatch(Base):
     missing_skills: Mapped[list] = mapped_column(JSON, default=list)
     explanation: Mapped[str] = mapped_column(Text)
     method: Mapped[str] = mapped_column(String(40), default="deterministic_v1")
+    basis: Mapped[str | None] = mapped_column(String(20))  # resume (uploaded file) | template (config profile)
     computed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

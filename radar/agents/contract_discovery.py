@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from radar.agents.common import is_due
+from radar.agents.common import source_due
 from radar.runtime import AgentContext, AgentResult
 from radar.tools.intel import build_job_fields
 
@@ -99,7 +99,7 @@ def run(ctx: AgentContext, state: dict) -> AgentResult:
         if not src.get("enabled", True):
             continue
         st = ctx.call("kb.source_state", key)
-        due, why = is_due(st["last_success_at"], src["interval_minutes"], st["consecutive_failures"])
+        due, why = source_due(st, src["interval_minutes"])
         if not due and NAME not in forced:
             results[key] = {"skipped": why}
             continue

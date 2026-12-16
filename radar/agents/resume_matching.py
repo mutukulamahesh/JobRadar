@@ -50,9 +50,11 @@ def score_pending(ctx) -> dict:
                 m.skill_score, m.role_score, m.total = r["skill_score"], r["role_score"], r["total"]
                 m.matched_skills, m.missing_skills, m.explanation = r["matched"], r["missing"], r["explanation"]
                 m.method, m.computed_at = "deterministic_v1", utcnow()
+                m.basis = "resume" if m.resume_id else "template"
                 s.add(m)
             if best:
                 job.best_profile, job.match_score = best["profile"], best["total"]
+                job.match_basis = "resume" if profiles[best["profile"]].get("resume_id") else "template"
             n += 1
     return {"jobs_matched": n, "profiles": len(profiles)}
 

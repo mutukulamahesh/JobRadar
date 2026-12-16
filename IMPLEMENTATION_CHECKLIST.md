@@ -63,6 +63,49 @@ Each milestone is "done" only when its acceptance criteria were **executed** and
 
 ---
 
+## R1: Independent review findings (2026-12-16): prioritized defect list
+
+Work happens on the `dev` branch only. Each item is closed only when its acceptance test has been **run**, and the result is logged in the Verification log.
+
+### P0: Contract and C2C discovery
+| ID | Item | Acceptance criteria | Status |
+|---|---|---|---|
+| R-01 | Email Discovery Agent (Gmail and Outlook, least-privilege OAuth, read-only) | Separate LangGraph agent; `gmail.readonly` / `Mail.Read` only; configurable labels/folders; interval 15–30 min (config); incremental sync (watermark + processed IDs) and dedup; irrelevant mail skipped and never stored; original message reference stored on each job; never sends or replies; manual drop folder and paste still work. Tested with mocked Gmail and Graph APIs. | ⬜ |
+| R-02 | Multi-requirement and alert parsing | One email → many jobs (LinkedIn, Dice, Indeed alerts; Google Groups and recruiter blasts with several roles). Extracts title, company/client, recruiter contact, location, rate, duration, skills, arrangement. Fixture tests per format. | ⬜ |
+| R-03 | C2C suitability | `c2c_status` = confirmed / excluded / unconfirmed is shown; C2C ranks above W-2 contract; 1099 blocked by default (configurable `allow_1099`); "no C2C" posts flagged. | ⬜ |
+
+### P0: Defects
+| ID | Item | Acceptance criteria | Status |
+|---|---|---|---|
+| D-01 | Location resolution | Offline gazetteer (countries, states, ~25k world cities); multi-location handling; US-remote detection. Taipei and Utrecht resolve to non-US; the actual stored malformed HN locations become regression tests; unknown stays `None`, distinct from confirmed US. | ✅ `radar/tools/geo.py` (geonamescache 34k cities + states/provinces/regions); 39 regression tests in `tests/test_location.py` from live records; PARSER_VERSION 4 re-derives stored jobs |
+| D-02 | Rescoring on company changes | Any change to sponsorship or ranking-relevant company fields marks that company's open jobs for rescoring. Integration test: an existing job's sponsorship component rises after LCA ingest. | ✅ `tests/test_review_fixes.py::test_gov_ingest_rescores_existing_job` |
+| D-03 | Dedup | Distinct requisitions (SDET / Senior SDET / SDET II / SDET III, different requisition IDs on the same board) are never merged. Cross-source duplicates use the apply URL, then title similarity with seniority preserved, then description similarity. When a primary expires, the next active listing is promoted. | ⬜ |
+| D-04 | Identity | A name-only match never attaches government sponsorship to an existing company; it creates a separate record plus a review candidate (approve/reject in the UI). | 🟡 backend + tests done; review UI pending |
+| D-05 | Freshness and verification | Freshness re-scored periodically even without content changes; link status (`live_ats` / `link_live` / `unchecked` / `dead`) is separate from "verified"; nothing is "verified" without an availability check. | ⬜ |
+| D-06 | Failed sources | Backoff also applies to sources that never succeeded; per-source circuit breaker (open → half-open → closed) with retry limits; failed government imports can be retried (UI button + automatic retry limit). | 🟡 backend + tests done; Retry button UI pending |
+| D-07 | Dependencies | SOCKS proxy support (`httpx[socks]`) documented; repeatable `requirements.lock`. | ✅ README Proxies section; `requirements.lock` |
+
+### P0: Government data and resumes
+| ID | Item | Acceptance criteria | Status |
+|---|---|---|---|
+| G-01 | Government checklist | The exact files list shows present / missing / failed status per file. | ⬜ |
+| G-02 | Import visibility | Per-file stage, row counts, rejected rows by reason, validation results; failures retryable; affected companies and job scores updated automatically (D-02). | ⬜ |
+| M-01 | Resume vs template matching | Every match says whether it used an uploaded resume or a template profile; the UI shows the basis; a "strong skill match" view shows high skill matches even when sponsorship is unknown; thresholds stay configurable (no score inflation). | ⬜ |
+
+### P1
+| ID | Item | Acceptance criteria | Status |
+|---|---|---|---|
+| C-01 | Source coverage page | Shows companies discovered (by source), career pages found, awaiting discovery, no supported ATS, active boards, new jobs per source (7 days), source errors and circuit states. | ⬜ |
+| E-01 | Independent real-job eval set | ≥ 100 real postings sampled stratified into a labelling queue; labelling UI hides predictions (blind); a suite reports P/R/F1 and FP/FN against human labels only. Data stays in `data/` (not committed). | ⬜ |
+| S-01 | More startup and C2C sources | Evaluate and add permitted sources (documented in PROJECT_PLAN). | ⬜ |
+
+### P2
+| ID | Item | Acceptance criteria | Status |
+|---|---|---|---|
+| L-01 | Optional LLM intelligence | Only after P0/P1: extraction, sponsorship adjudication, semantic matching, outreach; structured output, grounding, caching, provider config, token telemetry, evals; no mandatory paid dependency. | ⬜ |
+
+---
+
 ## M2: Reliability and notifications
 - ⬜ Labelled sample of ~100 real stored jobs (role, sponsorship, arrangement, US) as a held-out eval set
 - ⬜ Circuit breaker per source and board (open after 5 failures, half-open retry)

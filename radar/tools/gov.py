@@ -92,6 +92,30 @@ def detect_fy(name: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def detect_quarter(name: str) -> int | None:
+    m = re.search(r"_Q([1-4])\b|_Q([1-4])[._]", name, re.I)
+    return int(m.group(1) or m.group(2)) if m else None
+
+
+PERFORMANCE_URL = "https://www.dol.gov/agencies/eta/foreign-labor/performance"
+USCIS_HUB_URL = "https://www.uscis.gov/tools/reports-and-studies/h-1b-employer-data-hub"
+
+
+def expected_files(fiscal_years: list[int]) -> list[dict]:
+    """The exact files to download by hand (dol.gov / uscis.gov block automated downloads).
+    DOL publishes one disclosure file per fiscal-year quarter; all four are listed. If a release turns out
+    to be cumulative, the overlap is harmless: cases are de-duplicated by case number."""
+    out = []
+    for fy in sorted(fiscal_years):
+        for kind, prefix, required in (("LCA", "LCA_Disclosure_Data", True), ("PERM", "PERM_Disclosure_Data", False)):
+            for q in (1, 2, 3, 4):
+                out.append({"kind": kind, "fiscal_year": fy, "quarter": q, "file_name": f"{prefix}_FY{fy}_Q{q}.xlsx",
+                            "required": required, "where": f"{PERFORMANCE_URL} → Disclosure Data → {kind} Program"})
+    out.append({"kind": "USCIS", "fiscal_year": None, "quarter": None, "file_name": "h1b_datahub_export-<FY>.csv (one per FY, or one multi-year export)",
+                "required": False, "where": f"{USCIS_HUB_URL} → Crosstab view → Download → CSV"})
+    return out
+
+
 def _canon(col: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", col.upper()).strip("_")
 
@@ -150,12 +174,56 @@ def convert_file(ctx, path: str, kind: str, fiscal_year: int | None, sha256: str
             raise ValueError(f"{src.name}: required columns {missing} not found. Available: {cols[:60]}")
         fy = fiscal_year if fiscal_year else "NULL"
         out = PARQUET / f"{kind}_{fiscal_year or 'na'}_{sha256[:10]}.parquet"
+        tmp = out.with_name("_partial_" + out.name)  # rebuild_directory globs "{kind}_*.parquet": never matches this
+        tmp.unlink(missing_ok=True)
+        # write to a temp name first: a failed/interrupted conversion never leaves a half file that
+        # rebuild_directory would pick up, so a retry is always safe
         con.execute(f"COPY (SELECT {', '.join(select)}, {fy} AS file_fy, '{src.name.replace("'", "")}' AS source_file "
-                    f"FROM {_source_sql(src)}) TO '{out.as_posix()}' (FORMAT parquet)")
-        rows = con.execute(f"SELECT count(*) FROM '{out.as_posix()}'").fetchone()[0]
-        return {"parquet": str(out), "rows": rows}
+                    f"FROM {_source_sql(src)}) TO '{tmp.as_posix()}' (FORMAT parquet)")
+        stats = _quality(con, tmp, kind)
+        tmp.replace(out)
+        return {"parquet": str(out), "rows": stats["rows"], "rows_accepted": stats["accepted"],
+                "rejected": stats["rejected"], "validation": _validate(stats, kind, fiscal_year),
+                "columns_mapped": {c: s.split(" AS ")[0].strip('"') for c, s in zip(ALIASES[kind], select) if not s.startswith("NULL")}}
     finally:
         con.close()
+
+
+def _quality(con, parquet: Path, kind: str) -> dict:
+    """Row accounting: what will be used vs rejected/filtered, by reason."""
+    p = parquet.as_posix()
+    if kind == "USCIS":
+        total, no_emp, bad_num = con.execute(f"""SELECT count(*), count(*) FILTER (WHERE employer_name IS NULL OR trim(employer_name) = ''),
+            count(*) FILTER (WHERE TRY_CAST(regexp_replace(coalesce(initial_approval,'0'), '[^0-9]', '', 'g') AS INTEGER) IS NULL)
+            FROM '{p}'""").fetchone()
+        rejected = {"missing employer name": no_emp, "non-numeric approval count": bad_num}
+        return {"rows": total, "accepted": total - no_emp - bad_num, "rejected": {k: v for k, v in rejected.items() if v},
+                "status_recognized": 1.0}
+    visa = "count(*) FILTER (WHERE visa_class IS NOT NULL AND upper(visa_class) NOT LIKE 'H-1B%')" if kind == "LCA" else "0"
+    total, no_case, no_emp, non_h1b, bad_wage, recognized = con.execute(f"""SELECT count(*),
+        count(*) FILTER (WHERE case_number IS NULL OR trim(case_number) = ''),
+        count(*) FILTER (WHERE employer_name IS NULL OR trim(employer_name) = ''),
+        {visa},
+        count(*) FILTER (WHERE wage_from IS NOT NULL AND TRY_CAST(regexp_replace(wage_from, '[^0-9.]', '', 'g') AS DOUBLE) IS NULL),
+        count(*) FILTER (WHERE case_status ILIKE '%certified%' OR case_status ILIKE '%denied%' OR case_status ILIKE '%withdrawn%')
+        FROM '{p}'""").fetchone()
+    rejected = {"missing case number": no_case, "missing employer name": no_emp,
+                "not H-1B (E-3/H-1B1 filtered)": non_h1b, "unparseable wage (row kept, wage ignored)": bad_wage}
+    accepted = total - no_case - no_emp - non_h1b
+    return {"rows": total, "accepted": max(accepted, 0), "rejected": {k: v for k, v in rejected.items() if v},
+            "status_recognized": (recognized / total) if total else 0.0}
+
+
+def _validate(stats: dict, kind: str, fiscal_year: int | None) -> dict:
+    checks = {
+        "required columns present": {"ok": True, "detail": "all required columns mapped"},
+        "fiscal year detected from file name": {"ok": fiscal_year is not None or kind == "USCIS",
+                                                "detail": f"FY{fiscal_year}" if fiscal_year else "not in name (USCIS exports carry FY per row)"},
+        "file has rows": {"ok": stats["rows"] > 0, "detail": f"{stats['rows']:,} rows"},
+        "case status values recognized": {"ok": stats["status_recognized"] >= 0.9,
+                                          "detail": f"{stats['status_recognized']:.0%} certified/denied/withdrawn"},
+    }
+    return checks
 
 
 def _annual_wage_sql(col: str, unit: str) -> str:

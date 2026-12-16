@@ -14,9 +14,14 @@ Design docs: [PROJECT_PLAN.md](PROJECT_PLAN.md) · [MULTI_AGENT_ARCHITECTURE.md]
 ```powershell
 cd jobRadar
 python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\pip install -r requirements.txt -c requirements.lock   # lock = exact tested versions
 copy .env.example .env        # optional: SMTP / API keys later; never commit .env
 ```
+
+**Proxies.** All HTTP goes through httpx, which honours the standard `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
+environment variables. SOCKS proxies work too (`HTTPS_PROXY=socks5://127.0.0.1:1080`) because `requirements.txt`
+installs `httpx[socks]`. Without that extra, a SOCKS proxy in the environment makes every request fail with
+"Using SOCKS proxy, but the 'socksio' package is not installed".
 
 ## Run
 
