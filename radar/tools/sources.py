@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 from radar.config import DATA_DIR
 from radar.connectors.base import parse_iso
 from radar.runtime import tool
-from radar.tools.text import P_EMAIL, domain_of, html_to_text
+from radar.tools.text import domain_of, html_to_text
 
 # ---------------------------------------------------------------- Y Combinator
 
@@ -153,9 +153,6 @@ def parse_hn_post(post: dict) -> dict:
 
 # ---------------------------------------------------------------- email / text inbox
 
-JOB_LINK_HOSTS = r"(dice\.com/job-detail|linkedin\.com/(?:comm/)?jobs/view|indeed\.com/(?:viewjob|rc/clk|pagead)|ziprecruiter\.com/(?:c|k|jobs)|glassdoor\.com/job-listing|monster\.com/job-openings)"
-
-
 def inbox_dir() -> Path:
     p = DATA_DIR / "inbox" / "email"
     p.mkdir(parents=True, exist_ok=True)
@@ -173,20 +170,6 @@ def email_scan_inbox(ctx, processed_hashes: list[str]) -> list[dict]:
         if digest not in seen:
             out.append({"path": str(f), "sha256": digest})
     return out
-
-
-TITLE_PREFIX = re.compile(r"^\s*(?:re:|fw:|fwd:|\[[^\]]*\]|urgent(?:ly)?|immediate|hot|new|need(?:ed)?|hiring|requirement|req|job|position|opening|opportunity|role|direct client|onsite|remote)\s*[:\-–|]*\s*", re.I)
-
-
-def _clean_subject(subject: str) -> str:
-    s = subject or ""
-    for _ in range(4):
-        s2 = TITLE_PREFIX.sub("", s)
-        if s2 == s:
-            break
-        s = s2
-    s = re.split(r"\s+[-–|@]\s+|\s+\bat\b\s+|\s+\bin\b\s+(?=[A-Z])", s)[0]
-    return s.strip(" -:|") or subject
 
 
 @tool("email.parse_file", category="source", description="Parse an alert/requirement email or text file into raw postings", log_calls=False)
@@ -214,37 +197,7 @@ def email_parse_file(ctx, path: str) -> list[dict]:
         m = re.match(r"(?i)subject\s*:\s*(.+)", first)
         subject, body_text = (m.group(1), rest) if m else ("", txt)
         date = datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc).replace(tzinfo=None)
-    digest = hashlib.sha256(raw).hexdigest()[:16]
-    # Multi-job alert digests (Dice / LinkedIn / Indeed ...): one posting per job link.
-    postings = []
-    if body_html:
-        soup = BeautifulSoup(body_html, "lxml")
-        for a in soup.find_all("a", href=True):
-            href, text = a["href"], a.get_text(" ", strip=True)
-            if re.search(JOB_LINK_HOSTS, href, re.I) and 6 <= len(text) <= 140:
-                container = a.find_parent(["tr", "td", "div", "table"]) or a
-                ctx_text = container.get_text(" ", strip=True)[:600]
-                postings.append({"external_id": hashlib.sha256(href.split("?")[0].encode()).hexdigest()[:20],
-                                 "title": text, "description": ctx_text, "apply_url": href, "company": None,
-                                 "sender": sender, "posted_at": date, "kind": "alert_link"})
-    if len(postings) >= 2:
-        uniq = {p["external_id"]: p for p in postings}
-        return list(uniq.values())
-    # Single requirement email.
-    body = body_text or ""
-    title = None
-    m = re.search(r"(?im)^\s*(?:job\s*title|position|role|title|requirement)\s*[:\-]\s*(.+)$", body)
-    if m:
-        title = m.group(1).strip()
-    title = (title or _clean_subject(subject) or "Untitled requirement")[:300]
-    client = re.search(r"(?im)^\s*(?:end\s+)?client\s*[:\-]\s*(.+)$", body)
-    vendor_domain = None
-    em = P_EMAIL.search(sender or "") or P_EMAIL.search(body)
-    if em:
-        vendor_domain = em.group(0).split("@")[1].lower()
-    company = (client.group(1).strip()[:120] if client else None) or (vendor_domain.split(".")[0].title() if vendor_domain and not re.search(r"gmail|yahoo|outlook|hotmail", vendor_domain) else "Unknown (recruiter email)")
-    loc = re.search(r"(?im)^\s*(?:location|work\s*location|job\s*location)\s*[:\-]\s*(.+)$", body)
-    link = re.search(r"https?://\S+", body)
-    return [{"external_id": digest, "title": title, "description": f"{subject}\n{body}".strip(), "apply_url": link.group(0).rstrip(".,)") if link else None,
-             "company": company, "location": loc.group(1).strip()[:200] if loc else None, "sender": sender,
-             "posted_at": date, "kind": "requirement"}]
+    # relevance is not applied to the drop folder: the user put the file there on purpose
+    from radar.tools.email_parse import parse_message
+
+    return parse_message(subject=subject, sender=sender, date=date, text=body_text, html=body_html, ref=f"file:{p.name}")

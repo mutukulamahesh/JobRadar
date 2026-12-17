@@ -1,0 +1,115 @@
+# Connecting your mailbox (Email Discovery Agent)
+
+The Email Discovery Agent reads job alerts (LinkedIn, Dice, Indeed, ZipRecruiter …), Google Groups digests
+and recruiter requirement emails from your own mailbox. It turns them into jobs on the Contract / C2C and
+Full-Time pages.
+
+What it can and cannot do:
+
+| | |
+|---|---|
+| Permission requested | **Gmail:** `gmail.readonly` only. **Outlook:** `Mail.Read` (+ `offline_access`) only. |
+| Can | Read messages that match your labels/folders and query, every 20 minutes (configurable 15–30). |
+| Cannot | Send, reply, forward, label, move, mark read, or delete anything. There is no code for it and the permission does not allow it. |
+| Stores | Jobs from relevant emails, each with a reference to the original message (`gmail:<id>` / `outlook:<id>`), plus the IDs of processed messages. Subjects and bodies of non-job emails are not stored. |
+| Tokens | `data/secrets/<provider>_token.json` on this computer. `data/` is git-ignored. Client IDs go in `.env`, which is also git-ignored. |
+
+Until you finish this setup, the agent is not scheduled, and Settings / `email-status` shows
+**awaiting OAuth client credentials**. The manual fallback keeps working: drop `.eml` / `.txt` files into
+`data/inbox/email/`, or run `python -m radar.cli import-text <file>`.
+
+> **Work mailbox?** Check your employer's policy before connecting a work account. Many organizations
+> block third-party mail apps or require admin consent. A personal mailbox that receives your job alerts
+> is the simplest option.
+
+---
+
+## Gmail (about 10 minutes)
+
+1. Open <https://console.cloud.google.com/> and create a project, e.g. *Opportunity Radar (personal)*.
+2. **APIs & Services → Library →** search **Gmail API** **→ Enable**.
+3. **Google Auth Platform → Branding / Audience** (older consoles call this the *OAuth consent screen*):
+   - App name: anything, e.g. *Opportunity Radar*. Support and developer email: your address.
+   - Audience / user type:
+     - **Google Workspace account:** choose **Internal**. No further steps.
+     - **Personal @gmail.com:** choose **External**, then add your own address under **Test users**.
+4. **Data access → Add or remove scopes →** add **only** `https://www.googleapis.com/auth/gmail.readonly`.
+5. **Clients → Create client → Application type: Desktop app →** create. Copy the **Client ID** and
+   **Client secret** into `.env`:
+   ```
+   GMAIL_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
+   GMAIL_CLIENT_SECRET=GOCSPX-...
+   ```
+6. Authorize (opens your browser; sign in and approve **read-only** access):
+   ```powershell
+   .venv\Scripts\python -m radar.cli email-auth gmail
+   .venv\Scripts\python -m radar.cli email-status      # gmail  ready
+   ```
+   Google shows *"Google hasn't verified this app"* because this is your own private app.
+   Choose **Advanced → Go to Opportunity Radar**.
+
+**Token lifetime (External, personal Gmail).**
+- While the app's publishing status is **Testing**, Google expires the refresh token after 7 days. The agent
+  then reports `reauthorization_required` and you re-run step 6.
+- To avoid weekly re-authorization, set **Audience → Publish app → In production**. This is a private app
+  used only by you; you will keep seeing the unverified-app notice at sign-in.
+
+**Choosing which mail is read.**
+- By default, a built-in query matches alert senders (LinkedIn, Dice, Indeed, ZipRecruiter, Google Groups)
+  and requirement keywords (C2C, requirement, contract, hiring …).
+- To narrow it, create a Gmail label (e.g. *Jobs*) with Gmail filters that apply it to alerts and recruiter
+  mail, then set it in `config/radar.yaml` (or Settings):
+  ```yaml
+  sources:
+    gmail:
+      labels: [Jobs]
+      query: ''          # optional Gmail search syntax, e.g. 'from:dice.com OR subject:c2c'
+  ```
+
+## Outlook / Microsoft 365 (about 10 minutes)
+
+1. Open <https://entra.microsoft.com/> (or *portal.azure.com → Microsoft Entra ID*) **→ App registrations →
+   New registration**.
+   - Name: *Opportunity Radar*.
+   - Supported account types:
+     - outlook.com / hotmail.com: **Personal Microsoft accounts only**.
+     - Work or school account: **Accounts in this organizational directory only** (or multitenant).
+   - Redirect URI: leave empty (sign-in uses a device code).
+2. **Authentication → Advanced settings → Allow public client flows: Yes →** Save.
+3. **API permissions → Add a permission → Microsoft Graph → Delegated permissions →** add **Mail.Read**.
+   Do **not** add Mail.ReadWrite or Mail.Send. Work accounts may need an administrator to grant consent.
+4. Copy **Application (client) ID** into `.env`:
+   ```
+   OUTLOOK_CLIENT_ID=00000000-0000-0000-0000-000000000000
+   OUTLOOK_TENANT=consumers    # personal accounts; 'organizations' or your tenant ID for work accounts; 'common' for both
+   ```
+5. Authorize. The command prints a code. Open <https://microsoft.com/devicelogin>, enter the code and approve:
+   ```powershell
+   .venv\Scripts\python -m radar.cli email-auth outlook
+   .venv\Scripts\python -m radar.cli email-status
+   ```
+6. Folders: `sources.outlook.folders` takes well-known names (`inbox`, `junkemail`) or your own folder
+   names (e.g. `Jobs`). The default is `[inbox]`.
+
+## Day to day
+
+- **Schedule.** The worker syncs each authorized mailbox every `interval_minutes` (default 20). The first
+  sync looks back `lookback_days` (default 14). Later syncs are incremental: messages after the last
+  watermark that are not yet processed.
+- **Agent Operations page.** Shows each run: messages read, job emails, postings created, and non-job
+  emails skipped by reason.
+- **Each job** links back to its original message ("Open email") through its message reference.
+- **Revoking access:**
+  - Delete the local token: `python -m radar.cli email-forget gmail` (or `outlook`).
+  - Remove the app's access in your account as well:
+    - Google: <https://myaccount.google.com/permissions>
+    - Microsoft: <https://account.live.com/consent/Manage>, or *My Apps* for work accounts.
+
+## Troubleshooting
+
+| Status | Meaning / fix |
+|---|---|
+| `awaiting_credentials` | `GMAIL_CLIENT_ID` / `OUTLOOK_CLIENT_ID` missing from `.env`. |
+| `awaiting_authorization` | Client configured; run `email-auth <provider>`. |
+| `reauthorization_required` | Refresh token expired or revoked (Gmail "Testing" apps: every 7 days). Run `email-auth` again. |
+| `access denied (HTTP 403)` | Gmail API not enabled in the project, or Mail.Read not consented (work accounts: ask your admin). |

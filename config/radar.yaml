@@ -115,7 +115,22 @@ ranking:
 sources:
   yc:            {enabled: true, interval_minutes: 720, url: 'https://yc-oss.github.io/api/companies/hiring.json'}
   hn_hiring:     {enabled: true, interval_minutes: 360, months_back: 2}
-  email_inbox:   {enabled: true, interval_minutes: 15, stale_after_days: 14}
+  email_inbox:   {enabled: true, interval_minutes: 15, stale_after_days: 14}   # manual drop folder (fallback)
+  # Email Discovery Agent: read-only mailbox sync (see docs/EMAIL_SETUP.md). Interval 15-30 min recommended.
+  # Without credentials the agent is not scheduled and shows 'awaiting OAuth client credentials'.
+  gmail:
+    enabled: true
+    interval_minutes: 20
+    lookback_days: 14            # first sync window
+    max_messages_per_run: 200
+    labels: []                   # e.g. ['Jobs', 'Recruiters']; empty = whole mailbox, filtered by query
+    query: ''                    # Gmail search syntax; empty = built-in job-alert/recruiter query
+  outlook:
+    enabled: true
+    interval_minutes: 20
+    lookback_days: 14
+    max_messages_per_run: 200
+    folders: [inbox]             # well-known names (inbox, junkemail) or display names ('Jobs')
   gov_inbox:     {enabled: true, interval_minutes: 60, fiscal_years: [2024, 2025, 2026]}
   career_monitoring:
     enabled: true

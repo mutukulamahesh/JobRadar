@@ -33,6 +33,11 @@ class Secrets(BaseSettings):
     anthropic_api_key: str = ""
     openai_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434"
+    # Mailbox discovery (read-only OAuth). Client ids only identify the app; user tokens live in data/secrets/.
+    gmail_client_id: str = ""
+    gmail_client_secret: str = ""  # Google "Desktop app" clients are issued one; it is not a user credential
+    outlook_client_id: str = ""
+    outlook_tenant: str = "common"  # common | consumers | organizations | <tenant id>
 
     @property
     def smtp_configured(self) -> bool:
