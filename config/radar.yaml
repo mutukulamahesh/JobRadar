@@ -171,5 +171,5 @@ http:
 
 # Availability checks (D-17, D-18): HTTP 200 alone is never "open"; only validated application links are fetched.
 verification:
-  link_checks_per_run: 30
+  link_checks_per_run: 0       # paused for real-world use (MVP freeze); ATS feed monitoring is unaffected
   ats_max_age_hours: 24        # ATS feed evidence older than this is "unknown", not "open"
