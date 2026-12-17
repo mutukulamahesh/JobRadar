@@ -229,14 +229,13 @@ class Dedup(Suite):
         fails = []
         for r in rows:
             a, b = r["a"], r["b"]
-            ka, kb = S.dedup_key(a["company"], a["title"], a["location"]), S.dedup_key(b["company"], b["title"], b["location"])
-            dup = ka == kb
+            dup, why = S.is_duplicate(a, b)
             exp = r["expected_dup"]
             tp += dup and exp
             fp += dup and not exp
             fn += (not dup) and exp
             if dup != exp:
-                fails.append({"a": a, "b": b, "key_a": ka, "key_b": kb, "expected_dup": exp,
+                fails.append({"a": a, "b": b, "reason": why, "expected_dup": exp,
                               "kind": "false_dup" if dup else "missed_dup"})
         return {**prf(tp, fp, fn), "n": len(rows)}, fails
 

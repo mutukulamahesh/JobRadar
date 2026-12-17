@@ -212,9 +212,93 @@ def score_job(job: dict, company: dict | None, cfg: dict, match: dict | None) ->
 # ---------------------------------------------------------------- verification helpers
 
 
-def dedup_key(company_name: str, title: str, location: str | None) -> str:
-    t = re.sub(r"[^a-z0-9 ]", " ", (title or "").lower())
-    t = re.sub(r"\b(sr|senior|ii|iii|iv|remote|us|usa|hybrid|contract|ft)\b", " ", t)
-    t = " ".join(t.split())
-    loc = "remote" if re.search(r"remote", (location or ""), re.I) else (location or "").lower().split(",")[0].strip()
-    return f"{normalize_company_name(company_name)}|{t}|{loc}"
+# Duplicate detection (D-03). Distinct requisitions must never be merged: "SDET", "Senior SDET", "SDET II" and
+# "SDET III" at one company are four jobs. Two listings are the same job only on positive evidence.
+
+SENIORITY_TOKENS = {
+    "intern": "intern", "internship": "intern", "junior": "junior", "jr": "junior", "associate": "junior", "entry": "junior",
+    "mid": "mid", "intermediate": "mid", "senior": "senior", "sr": "senior", "staff": "staff", "principal": "principal",
+    "lead": "lead", "distinguished": "distinguished", "head": "head", "chief": "chief",
+    "i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "1": "1", "2": "2", "3": "3", "4": "4", "5": "5",
+}
+TITLE_NOISE = re.compile(r"\b(remote|hybrid|on-?site|onsite|contract|contractor|contract to hire|c2h|c2c|w2|full[- ]?time|"
+                         r"part[- ]?time|ft|pt|us|usa|united states|temporary|temp|perm|permanent|urgent|immediate|needed|"
+                         r"opening|position|role|job)\b")
+REQ_ID = re.compile(r"\b(?:req(?:uisition)?|job|position|posting)\s*(?:id|#|no\.?|number|code)\s*[:#]?\s*([A-Z]{0,5}[-_]?\d{3,}[A-Z0-9-]*)"
+                    r"|\b(?:req(?:uisition)?)\s*[:#]\s*([A-Z]{0,5}[-_]?\d{3,}[A-Z0-9-]*)", re.I)
+URL_KEEP_PARAMS = ("gh_jid", "jk", "currentjobid", "jobid", "job_id", "id", "lever-via")
+
+
+def seniority_of(title: str) -> frozenset[str]:
+    words = re.findall(r"[a-z0-9]+", (title or "").lower())
+    return frozenset(SENIORITY_TOKENS[w] for w in words if w in SENIORITY_TOKENS and not (w == "lead" and "team" in words))
+
+
+def core_title(title: str) -> str:
+    t = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", (title or "").lower())  # "(Remote)", "[Contract]"
+    t = re.sub(r"[^a-z0-9+#/ ]", " ", t)
+    t = TITLE_NOISE.sub(" ", t)
+    t = " ".join(w for w in t.split() if w not in SENIORITY_TOKENS)
+    return t
+
+
+def requisition_id(*texts: str | None) -> str | None:
+    for t in texts:
+        m = REQ_ID.search(t or "")
+        if m:
+            return (m.group(1) or m.group(2)).upper().strip("-_")
+    return None
+
+
+def normalize_url(url: str | None) -> str | None:
+    if not url or not re.match(r"https?://", url):
+        return None
+    from urllib.parse import parse_qsl, urlsplit
+
+    u = urlsplit(url.strip())
+    keep = sorted((k.lower(), v) for k, v in parse_qsl(u.query) if k.lower() in URL_KEEP_PARAMS)
+    path = re.sub(r"/+$", "", u.path)
+    return (u.netloc.lower().removeprefix("www.") + path + ("?" + "&".join(f"{k}={v}" for k, v in keep) if keep else "")).lower()
+
+
+def location_key(location: str | None) -> str | None:
+    if not location:
+        return None
+    if re.search(r"remote|anywhere", location, re.I):
+        return "remote"
+    return re.sub(r"[^a-z ]", "", location.lower().split(",")[0]).strip() or None
+
+
+def is_duplicate(a: dict, b: dict) -> tuple[bool, str]:
+    """a/b: company, title, location, source, external_id, board_id, apply_url, description. -> (dup, reason)."""
+    from rapidfuzz import fuzz
+
+    if a.get("source") == b.get("source") and a.get("external_id") and a.get("external_id") == b.get("external_id"):
+        return True, "same source record"
+    if a.get("board_id") and a.get("board_id") == b.get("board_id"):
+        return False, "distinct requisitions on the same board"  # an ATS gives every opening its own id
+    ca, cb = normalize_company_name(a.get("company") or ""), normalize_company_name(b.get("company") or "")
+    if not ca or not cb or (ca != cb and fuzz.token_sort_ratio(ca, cb) < 92):
+        return False, "different company"
+    ra = requisition_id(a.get("title"), a.get("description"))
+    rb = requisition_id(b.get("title"), b.get("description"))
+    if ra and rb:
+        return (True, "same requisition id") if ra == rb else (False, "different requisition ids")
+    ua, ub = normalize_url(a.get("apply_url")), normalize_url(b.get("apply_url"))
+    if ua and ua == ub:
+        return True, "same application URL"
+    if seniority_of(a.get("title")) != seniority_of(b.get("title")):
+        return False, "different seniority"
+    ta, tb = core_title(a.get("title")), core_title(b.get("title"))
+    if not ta or not tb or fuzz.token_sort_ratio(ta, tb) < 92:
+        return False, "different title"
+    la, lb = location_key(a.get("location")), location_key(b.get("location"))
+    if la and lb and la != lb:
+        return False, "different location"
+    da, db = (a.get("description") or "")[:3000], (b.get("description") or "")[:3000]
+    if len(da) >= 300 and len(db) >= 300:
+        sim = fuzz.token_set_ratio(da.lower(), db.lower())
+        if sim < 70:
+            return False, f"different descriptions ({sim:.0f}%)"
+        return True, f"same title, company and location; descriptions {sim:.0f}% similar"
+    return True, "same title, company and location"
