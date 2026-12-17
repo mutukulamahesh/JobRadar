@@ -168,6 +168,24 @@ Work happens on the `dev` branch only. Each item is closed only when its accepta
 
 ---
 
+## Backlog after v0.2.0 (known limitations; prioritize by real job-search outcomes)
+
+MVP development is complete; these are recorded, not scheduled. Pick them up only when daily use shows they cost opportunities or time.
+
+| ID | Limitation (observed) | Impact | Possible direction |
+|---|---|---|---|
+| B-01 | The same requirement sent by several recruiters (often the same vendor) appears once per email; one title can be garbled from the subject line | duplicate rows to triage | group email requirements by company + core title + location + duration; strip subject prefixes |
+| B-02 | Contract scores are high when C2C is unknown and pay is missing (skill match + freshness dominate) | ranking noise | weigh missing rate / unknown C2C more after reviewing real outcomes |
+| B-03 | Non-ATS link checks paused (`link_checks_per_run: 0`); HN/email jobs stay availability "unknown" | no closed-detection for those | re-enable at a low limit once ATS-only use is stable |
+| B-04 | Page-based "open" detection is heuristic; JS-rendered pages end up "link accessible" | weaker availability signal | rely on ATS feeds; optional rendered fetch |
+| B-05 | "Open email" link uses Gmail account slot `u/0` | opens the wrong account when several are signed in | add `authuser=<mailbox>` to the link |
+| B-06 | Outlook connector not live-tested | unknown | deferred until needed |
+| B-07 | Government sponsorship files and resumes not yet loaded | full-time sponsorship "unknown"; matching uses templates | load DOL LCA files + resumes (operational, no code) |
+| B-08 | E-01 real-posting eval set has no human labels | real-world accuracy unmeasured | label ~20–80 postings when time allows |
+| B-09 | DNS rebinding residual risk on link checks (resolve-then-fetch, not pinned) | low | pin the checked IP if link checks are re-enabled broadly |
+| B-10 | Gmail newest-first order approximated by message id; listing capped at 5000 per run | edge cases on huge backlogs | use internalDate ordering if it matters |
+| B-11 | Small hand-built golden eval sets | pass = no known regressions only | grow from real misses found in daily use |
+| B-12 | S-01 more sources, L-01 optional LLM features | deferred | after outcomes justify them |
 ## Fastest path to real opportunities
 
 1. **Today (M1 live run):** HN December 2026 thread gives real contract and full-time postings with verified dates. YC hiring companies → Greenhouse, Lever and Ashby boards → relevant QA, SDET and AI jobs with verified `first_published` / `publishedAt` / `createdAt`.
