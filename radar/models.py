@@ -73,6 +73,19 @@ class MergeCandidate(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
 
 
+class CompanyMergeLog(Base):
+    """Audit trail of human identity decisions (merge / keep separate) and what moved (D-12)."""
+    __tablename__ = "company_merge_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    decision: Mapped[str] = mapped_column(String(20))  # merge | separate
+    keep_id: Mapped[int] = mapped_column(Integer)
+    drop_id: Mapped[int | None] = mapped_column(Integer)
+    keep_name: Mapped[str] = mapped_column(String(300))
+    drop_name: Mapped[str | None] = mapped_column(String(300))
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    decided_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class SponsorStat(Base):
     __tablename__ = "sponsor_stat"
     __table_args__ = (UniqueConstraint("company_id", "program", "fiscal_year", name="uq_sponsor_stat"),)
@@ -92,7 +105,7 @@ class SponsorStat(Base):
     worksite_states: Mapped[int | None] = mapped_column(Integer)
     h1b_dependent_share: Mapped[float | None] = mapped_column(Float)
     latest_decision_date: Mapped[str | None] = mapped_column(String(20))
-    source_file: Mapped[str] = mapped_column(String(300))
+    source_file: Mapped[str] = mapped_column(String(300))  # "gov:<employer key>;..." (see tools/sponsorship.py)
     ingested_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -119,9 +132,17 @@ class GovFile(Base):
     kind: Mapped[str] = mapped_column(String(20))  # LCA | PERM | USCIS
     fiscal_year: Mapped[int | None] = mapped_column(Integer)
     rows: Mapped[int | None] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(20))  # ingested | failed | skipped
+    status: Mapped[str] = mapped_column(String(20))  # processing | ingested | failed | skipped
     error: Mapped[str | None] = mapped_column(Text)
     ingested_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # import visibility + safe retry
+    stage: Mapped[str | None] = mapped_column(String(30))  # detected|converting|validating|aggregating|linking|done
+    attempts: Mapped[int] = mapped_column(Integer, default=1)
+    retry_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    rows_accepted: Mapped[int | None] = mapped_column(Integer)
+    rejected: Mapped[dict] = mapped_column(JSON, default=dict)  # reason -> count
+    validation: Mapped[dict] = mapped_column(JSON, default=dict)  # check -> {ok, detail}
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class CompanyEvent(Base):
@@ -207,6 +228,8 @@ class Job(Base):
     content_hash: Mapped[str] = mapped_column(String(64))
     dup_group: Mapped[str | None] = mapped_column(String(64), index=True)
     is_primary: Mapped[bool] = mapped_column(Boolean, default=True)  # False for duplicates of another job
+    # ambiguous matches (D-16): job ids this listing may duplicate; it stays visible, labelled "possible duplicate"
+    dup_candidates: Mapped[list] = mapped_column(JSON, default=list)
     reposted_from_id: Mapped[int | None] = mapped_column(Integer)
     # sponsorship (job level; separate from employer history)
     sponsorship_status: Mapped[str] = mapped_column(String(30), default="unknown")
@@ -225,6 +248,18 @@ class Job(Base):
     eligibility_blocker: Mapped[str | None] = mapped_column(String(100))
     scored_config: Mapped[str | None] = mapped_column(String(32))
     needs_scoring: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    scored_at: Mapped[datetime | None] = mapped_column(DateTime)  # freshness decays: periodic rescoring
+    match_basis: Mapped[str | None] = mapped_column(String(20))  # resume | template
+    # availability is separate from verification: was the opening itself confirmed, and how?
+    # open_confirmed | link_accessible | unknown | closed (D-17); availability_note says why
+    availability: Mapped[str] = mapped_column(String(20), default="unknown")
+    availability_note: Mapped[str | None] = mapped_column(String(300))
+    availability_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    link_http_status: Mapped[int | None] = mapped_column(Integer)
+    c2c_status: Mapped[str | None] = mapped_column(String(20))  # confirmed|conditional|excluded|unknown (contract track)
+    c2c_evidence: Mapped[list] = mapped_column(JSON, default=list)  # exact text the C2C status is based on (D-19)
+    c2c_condition: Mapped[str | None] = mapped_column(String(200))  # e.g. "approved vendors only"
+    message_ref: Mapped[str | None] = mapped_column(String(300))  # original email reference (provider:id)
 
 
 class JobMatch(Base):
@@ -241,6 +276,7 @@ class JobMatch(Base):
     missing_skills: Mapped[list] = mapped_column(JSON, default=list)
     explanation: Mapped[str] = mapped_column(Text)
     method: Mapped[str] = mapped_column(String(40), default="deterministic_v1")
+    basis: Mapped[str | None] = mapped_column(String(20))  # resume (uploaded file) | template (config profile)
     computed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

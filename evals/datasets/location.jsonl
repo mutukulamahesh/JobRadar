@@ -8,7 +8,7 @@
 {"location": "Bengaluru, Karnataka, India", "expected": {"workplace": "onsite", "is_us": false}}
 {"location": "Toronto, Ontario, Canada", "expected": {"workplace": "onsite", "is_us": false}}
 {"location": "REMOTE (EU)", "expected": {"workplace": "remote", "is_us": false}}
-{"location": "Remote (CET / UTC+1)", "expected": {"workplace": "remote", "is_us": false}}
+{"location": "Remote (CET / UTC+1)", "expected": {"workplace": "remote", "is_us": null}, "note": "time zone is not eligibility (D-08)"}
 {"location": "Remote", "expected": {"workplace": "remote", "is_us": null}}
 {"location": "United States", "expected": {"is_us": true}}
 {"location": "Austin, TX or Remote (US)", "expected": {"workplace": "remote", "is_us": true}}
@@ -21,3 +21,20 @@
 {"location": "Bangkok, Thailand | ONSITE (hybrid, 2 days/week in office)", "expected": {"workplace": "hybrid", "is_us": false}, "origin": "live run 2026-12-16"}
 {"location": "Global Anywhere", "expected": {"workplace": "remote", "is_us": null}, "origin": "live run 2026-12-16"}
 {"location": "Lehi, Utah, Open to Remote", "expected": {"workplace": "remote", "is_us": true}, "origin": "live run 2026-12-16"}
+{"location": "Taipei", "expected": {"workplace": "onsite", "is_us": false, "is_dfw": false}, "origin": "live run 2026-12-16 job 95"}
+{"location": "Utrecht, Hybrid (NL)", "expected": {"workplace": "hybrid", "is_us": false, "is_dfw": false}, "origin": "live run 2026-12-16 job 16"}
+{"location": "REMOTE (AMER or EMEA time zones)", "expected": {"workplace": "remote", "is_us": null, "is_dfw": false}, "origin": "live run 2026-12-16 job 2; time zones only (D-08)"}
+{"location": "REMOTE (EEA)", "expected": {"workplace": "remote", "is_us": false, "is_dfw": false}, "origin": "live run 2026-12-16 job 46"}
+{"location": "SF, ONSITE", "expected": {"workplace": "onsite", "is_us": true, "is_dfw": false}, "origin": "live run 2026-12-16 job 8"}
+{"location": "Yerevan, Armenia", "expected": {"workplace": "onsite", "is_us": false, "is_dfw": false}, "origin": "live run 2026-12-16 job 24"}
+{"location": "Hybrid (London, UK)", "expected": {"workplace": "hybrid", "is_us": false, "is_dfw": false}, "origin": "live run 2026-12-16 job 54"}
+{"location": "100% Remote (Global)", "expected": {"workplace": "remote", "is_us": null, "is_dfw": false}, "origin": "live run 2026-12-16 job 32"}
+{"location": "REMOTE(World) / Brno, Czech Republic", "expected": {"workplace": "remote", "is_us": null, "is_dfw": false}, "origin": "live run 2026-12-16 job 48"}
+{"location": "Cambridge", "expected": {"workplace": "onsite", "is_us": null, "is_dfw": false}, "origin": "ambiguous city"}
+{"location": "Vancouver, WA", "expected": {"workplace": "onsite", "is_us": true, "is_dfw": false}, "origin": "qualifier disambiguation"}
+{"location": "India (Remote, US hours)", "expected": {"workplace": "remote", "is_us": false, "is_dfw": false}, "origin": "PR #1 review D-08"}
+{"location": "Canada only - remote EST", "expected": {"workplace": "remote", "is_us": false, "is_dfw": false}, "origin": "PR #1 review D-08"}
+{"location": "Remote, US excluded", "expected": {"workplace": "remote", "is_us": false, "is_dfw": false}, "origin": "PR #1 review D-08"}
+{"location": "Remote Canada (US Eastern hours)", "expected": {"workplace": "remote", "is_us": false, "is_dfw": false}, "origin": "PR #1 review D-08"}
+{"location": "Bengaluru, India - Remote EST", "expected": {"workplace": "remote", "is_us": false, "is_dfw": false}, "origin": "PR #1 review D-08"}
+{"location": "Remote (EST hours)", "expected": {"workplace": "remote", "is_us": null, "is_dfw": false}, "origin": "PR #1 review D-08"}

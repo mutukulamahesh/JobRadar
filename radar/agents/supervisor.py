@@ -6,16 +6,19 @@ so the Agent Operations timeline explains *why* an agent ran or was skipped.
 
 from __future__ import annotations
 
-from radar.agents.common import is_due
+from radar.agents.common import source_due
 from radar.runtime import AgentContext, AgentResult
 
 NAME = "supervisor"
 PURPOSE = "Plan the cycle: pick due, unpaused agents; fan out discovery in parallel; consolidate results"
-ALLOWED_TOOLS = ["kb.agent_controls", "kb.source_state", "kb.count_boards_due", "kb.count_companies_pending_careers"]
+ALLOWED_TOOLS = ["kb.agent_controls", "kb.source_state", "kb.count_boards_due", "kb.count_companies_pending_careers",
+                 "mail.status"]
 
-DISCOVERY = ["sponsor_discovery", "startup_discovery", "contract_discovery"]
+DISCOVERY = ["sponsor_discovery", "startup_discovery", "contract_discovery", "email_discovery"]
 DOWNSTREAM = ["career_monitoring", "data_verification", "resume_matching", "opportunity_ranking", "notification"]
-SOURCES_OF = {"sponsor_discovery": ["gov_inbox"], "startup_discovery": ["yc"], "contract_discovery": ["hn_hiring", "email_inbox"]}
+SOURCES_OF = {"sponsor_discovery": ["gov_inbox"], "startup_discovery": ["yc"], "contract_discovery": ["hn_hiring", "email_inbox"],
+              "email_discovery": ["gmail", "outlook"]}
+MAILBOXES = {"gmail", "outlook"}
 
 
 def plan(ctx: AgentContext, forced: list[str]) -> tuple[list[str], dict[str, str]]:
@@ -37,8 +40,16 @@ def plan(ctx: AgentContext, forced: list[str]) -> tuple[list[str], dict[str, str
                 if not sc.get("enabled", True):
                     why_list.append(f"{key} disabled")
                     continue
+                if key in MAILBOXES:  # a mailbox without credentials is never "due": say what is missing instead
+                    ms = ctx.call("mail.status", key)
+                    if ms["state"] != "ready":
+                        why_list.append(f"{key}: {ms['detail']}")
+                        continue
                 st = ctx.call("kb.source_state", key)
-                due, why = is_due(st["last_success_at"], int(sc.get("interval_minutes", 60)), st["consecutive_failures"])
+                due, why = source_due(st, int(sc.get("interval_minutes", 60)))
+                backlog = int((st.get("cursor") or {}).get("backlog") or 0)
+                if key in MAILBOXES and backlog and not st.get("consecutive_failures"):
+                    due, why = True, f"{backlog} messages in backlog"  # drain without waiting for the interval
                 due_any |= due
                 why_list.append(f"{key}: {why}")
             if due_any:

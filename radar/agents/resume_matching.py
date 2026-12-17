@@ -6,11 +6,11 @@ with skills actually found in the resume (never invented). Optional LLM semantic
 
 from __future__ import annotations
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
-from radar.config import config_hash
 from radar.db import session_scope
 from radar.models import Job, JobMatch, Resume, utcnow
+from radar.rescoring import needs_match_clause
 from radar.runtime import AgentContext, AgentResult, tool
 from radar.tools.scoring import match_profile
 
@@ -33,12 +33,10 @@ def effective_profiles(cfg: dict) -> dict:
 @tool("match.score_pending", category="match", description="Match jobs needing scoring against all profiles")
 def score_pending(ctx) -> dict:
     profiles = effective_profiles(ctx.cfg)
-    h = config_hash(ctx.cfg, "ranking", "tracks", "search", "profiles")
     n = 0
     with session_scope() as s:
         # new/changed jobs, plus everything scored under an older configuration (profiles/weights changed)
-        jobs = list(s.scalars(select(Job).where(Job.status == "open", or_(
-            Job.needs_scoring.is_(True), Job.scored_config.is_(None), Job.scored_config != h))))
+        jobs = list(s.scalars(select(Job).where(Job.status == "open", needs_match_clause(ctx.cfg))))
         for job in jobs:
             jd = {"skills": job.skills, "role_family": job.role_family, "role_relevance": job.role_relevance}
             results = [match_profile(jd, k, p, ctx.cfg) for k, p in profiles.items()]
@@ -50,9 +48,11 @@ def score_pending(ctx) -> dict:
                 m.skill_score, m.role_score, m.total = r["skill_score"], r["role_score"], r["total"]
                 m.matched_skills, m.missing_skills, m.explanation = r["matched"], r["missing"], r["explanation"]
                 m.method, m.computed_at = "deterministic_v1", utcnow()
+                m.basis = "resume" if m.resume_id else "template"
                 s.add(m)
             if best:
                 job.best_profile, job.match_score = best["profile"], best["total"]
+                job.match_basis = "resume" if profiles[best["profile"]].get("resume_id") else "template"
             n += 1
     return {"jobs_matched": n, "profiles": len(profiles)}
 

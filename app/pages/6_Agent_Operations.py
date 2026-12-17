@@ -56,7 +56,7 @@ for name, mod in AGENT_MODULES.items():
         icon = {"success": "✅", "partial": "⚠️", "failed": "❌", "skipped": "⏭️", "running": "🔄"}.get(status, "•")
         h1.markdown(f"**{name}** {'⏸️ PAUSED' if paused.get(name) else ''}\n\n<small>{mod.PURPOSE}</small>", unsafe_allow_html=True)
         h2.markdown(f"{icon} **{status}** · {ui.fmt_ago(row['started_at']) if row is not None else ''}"
-                    f"\n\n<small>duration {(row['duration_ms'] or 0) / 1000:.1f}s · tools {row['tool_calls'] if row is not None else 0} · "
+                    f"\n\n<small>duration {((row['duration_ms'] or 0) if row is not None else 0) / 1000:.1f}s · tools {row['tool_calls'] if row is not None else 0} · "
                     f"retries {row['retries'] if row is not None else 0}</small>", unsafe_allow_html=True)
         h3.markdown(f"<small>7d: ✅ {int(stt['successes']) if stt is not None else 0} · ⚠️ {int(stt['partials']) if stt is not None else 0} · "
                     f"❌ {int(stt['failures']) if stt is not None else 0}<br>companies {int(stt['companies'] or 0) if stt is not None else 0} · "

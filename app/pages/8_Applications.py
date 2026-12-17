@@ -21,7 +21,7 @@ cols = st.columns(len(ui.APP_STATUSES))
 for c, stt in zip(cols, ui.APP_STATUSES):
     c.metric(stt.replace("_", " "), int(counts.get(stt, 0)))
 
-due = apps[pd.to_datetime(apps["next_followup_at"]).fillna(pd.Timestamp.max) <= pd.Timestamp.utcnow().tz_localize(None)]
+due = apps[pd.to_datetime(apps["next_followup_at"]).fillna(pd.Timestamp.max) <= pd.Timestamp.now("UTC").tz_localize(None)]
 if not due.empty:
     st.warning(f"{len(due)} follow-up(s) due: " + "; ".join(f"{r.company} ({r.title})" for r in due.itertuples()))
 

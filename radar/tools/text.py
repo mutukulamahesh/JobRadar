@@ -296,47 +296,6 @@ def classify_sponsorship(text: str, *, hn_visa_tag: bool = False) -> Sponsorship
 
 # ---------------------------------------------------------------- location
 
-US_STATES = {
-    "AL": "alabama", "AK": "alaska", "AZ": "arizona", "AR": "arkansas", "CA": "california", "CO": "colorado",
-    "CT": "connecticut", "DE": "delaware", "FL": "florida", "GA": "georgia", "HI": "hawaii", "ID": "idaho",
-    "IL": "illinois", "IN": "indiana", "IA": "iowa", "KS": "kansas", "KY": "kentucky", "LA": "louisiana",
-    "ME": "maine", "MD": "maryland", "MA": "massachusetts", "MI": "michigan", "MN": "minnesota",
-    "MS": "mississippi", "MO": "missouri", "MT": "montana", "NE": "nebraska", "NV": "nevada",
-    "NH": "new hampshire", "NJ": "new jersey", "NM": "new mexico", "NY": "new york", "NC": "north carolina",
-    "ND": "north dakota", "OH": "ohio", "OK": "oklahoma", "OR": "oregon", "PA": "pennsylvania",
-    "RI": "rhode island", "SC": "south carolina", "SD": "south dakota", "TN": "tennessee", "TX": "texas",
-    "UT": "utah", "VT": "vermont", "VA": "virginia", "WA": "washington", "WV": "west virginia",
-    "WI": "wisconsin", "WY": "wyoming", "DC": "district of columbia",
-}
-US_CITIES = ["new york", "nyc", "san francisco", "sf bay", "bay area", "seattle", "austin", "boston", "chicago",
-             "los angeles", "denver", "atlanta", "palo alto", "mountain view", "menlo park", "sunnyvale", "san jose",
-             "washington dc", "philadelphia", "miami", "portland", "san diego", "pittsburgh", "salt lake",
-             "dallas", "houston", "phoenix", "raleigh", "minneapolis", "detroit", "nashville", "charlotte"]
-NON_US = ["canada", "toronto", "vancouver", "montreal", "united kingdom", "uk", "london", "england", "ireland",
-          "dublin", "germany", "berlin", "munich", "france", "paris", "india", "bangalore", "bengaluru",
-          "hyderabad", "pune", "chennai", "singapore", "australia", "sydney", "japan", "tokyo", "netherlands",
-          "amsterdam", "spain", "madrid", "barcelona", "poland", "warsaw", "brazil", "mexico", "israel", "tel aviv",
-          "emea", "apac", "latam", "europe", "switzerland", "zurich", "sweden", "stockholm", "denmark", "portugal",
-          "lisbon", "philippines", "argentina", "colombia", "korea", "seoul", "china", "hong kong", "taiwan", "uae",
-          "dubai", "new zealand", "romania", "ukraine", "czech", "austria", "belgium", "italy", "milan", "norway",
-          "finland", "estonia", "lithuania", "nigeria", "kenya", "south africa", "egypt", "pakistan", "vietnam",
-          "eu", "cet", "cest", "gmt", "bst", "ist", "qatar", "doha", "saudi", "riyadh", "costa rica", "tallinn",
-          "karnataka", "delhi", "new delhi", "noida", "gurgaon", "gurugram", "mumbai", "kolkata", "uruguay", "chile",
-          "peru", "malaysia", "indonesia", "thailand", "turkey", "istanbul", "greece", "hungary", "budapest",
-          "bulgaria", "serbia", "croatia", "slovakia", "latvia", "cyprus", "malta", "luxembourg", "scotland", "wales",
-          "kuwait", "bahrain", "oman", "jordan", "lebanon", "morocco", "tunisia", "ghana", "ethiopia", "rwanda", "uganda",
-          "bangladesh", "sri lanka", "nepal", "cairo", "lagos", "nairobi", "cape town", "johannesburg", "abu dhabi",
-          "shanghai", "beijing", "shenzhen", "osaka", "manila", "jakarta", "kuala lumpur", "bangkok", "ho chi minh",
-          "hanoi", "sao paulo", "são paulo", "buenos aires", "bogota", "bogotá", "lima", "santiago", "montevideo",
-          "guadalajara", "mexico city", "ontario", "quebec", "british columbia", "alberta", "calgary", "ottawa",
-          "edinburgh", "manchester", "cambridge, uk", "oxford", "belfast", "cork", "galway", "krakow", "kraków",
-          "wroclaw", "prague", "vienna", "copenhagen", "oslo", "helsinki", "reykjavik", "athens", "rome", "turin",
-          "lyon", "hamburg", "frankfurt", "cologne", "rotterdam", "the hague", "brussels", "antwerp", "geneva",
-          "lausanne", "basel", "porto", "valencia", "seville", "bucharest", "sofia", "kyiv", "kiev", "minsk",
-          "vilnius", "riga", "auckland", "wellington", "melbourne", "brisbane", "perth", "adelaide", "canberra"]
-NON_US_TZ = re.compile(r"\butc\s*[+]\s*\d|\bgmt\s*[+]\s*\d", re.I)
-
-
 @dataclass
 class LocationInfo:
     workplace: str  # remote | hybrid | onsite | unknown
@@ -362,20 +321,11 @@ def parse_location(location: str | None, extra_text: str = "", cfg: dict | None 
         workplace = "unknown"
     local = [c.lower() for c in (cfg or {}).get("search", {}).get("local_cities", ["Dallas", "Plano", "Frisco", "Irving", "Richardson"])]
     is_dfw = any(re.search(rf"\b{re.escape(c)}\b", low) for c in local) or bool(re.search(r"\bdfw\b|dallas[- ]fort worth", low))
-    us_hit = bool(
-        re.search(r"\b(united states|usa|u\.s\.a?\.?|us only|us-based|us based|\bus\b|remote[- ,(]*us\b|americas|north america)", low)
-        or any(re.search(rf",\s*{abbr}\b", loc) for abbr in US_STATES)
-        or any(re.search(rf"\b{name}\b", low) for name in US_STATES.values() if name not in ("washington", "georgia"))
-        or any(c in low for c in US_CITIES)
-        or is_dfw
-    )
-    non_us_hit = any(re.search(rf"\b{re.escape(c)}\b", low) for c in NON_US) or bool(NON_US_TZ.search(low))
-    if us_hit:
-        is_us: bool | None = True
-    elif non_us_hit:
-        is_us = False
-    else:
-        is_us = None
+    # US eligibility comes from the offline gazetteer (radar.tools.geo): True = a US place / US-remote,
+    # False = only non-US places resolved, None = unknown (bare "Remote", worldwide, ambiguous city names).
+    from radar.tools.geo import resolve
+
+    is_us = True if is_dfw else resolve(loc).is_us
     return LocationInfo(workplace, is_us, is_dfw)
 
 
@@ -448,11 +398,10 @@ def parse_compensation(text: str | None) -> Compensation:
 # ---------------------------------------------------------------- contract requirement parsing
 
 CONTRACT_ARRANGEMENTS = {"c2c", "c2h", "w2_contract", "1099", "contract_unspecified"}
-P_NO_C2C = re.compile(r"\b(?:no|not)\s+(?:c2c|corp[- ]?to[- ]?corp|third[- ]part(?:y|ies))\b|\bw-?2\s+only\b|\bonly\s+w-?2\b", re.I)
-P_C2C = re.compile(r"\b(?:c2c|corp[- ]?to[- ]?corp|corp\s*2\s*corp)\b", re.I)
 P_C2H = re.compile(r"\b(?:c2h|contract[- ]to[- ]hire|contract[- ]to[- ]perm(?:anent)?|temp[- ]to[- ]perm)\b", re.I)
 P_W2 = re.compile(r"\bw-?2\b", re.I)
-P_1099 = re.compile(r"\b1099\b")
+# "1099" as an arrangement, not a number ("Job ID 1099", "$1099", "1099-2")
+P_1099 = re.compile(r"(?<![$#\d.,/-])(?<!id )(?<!id: )(?<!no\. )\b1099\b(?![\d,.]\d|-\d|\s*(?:sq|ft|units?)\b)", re.I)
 P_CONTRACT = re.compile(r"\b(?:contract(?:or|ual)?|consult(?:ant|ing) (?:role|position|engagement)|freelance|temporary|temp role|hourly)\b", re.I)
 P_FULLTIME = re.compile(r"\b(?:full[- ]?time|fte|permanent|perm role|direct hire)\b", re.I)
 P_DURATION = re.compile(r"(\d{1,2})\s*\+?\s*(?:(?:-|–|to)\s*(\d{1,2})\s*\+?\s*)?(months?|mos?\.?|mo|years?|yrs?)\b(?![- ]?(?:of\s+)?(?:experience|exp))", re.I)
@@ -467,6 +416,9 @@ class Requirement:
     arrangement: str = "unknown"
     arrangements_found: list = field(default_factory=list)
     no_c2c: bool = False
+    c2c_status: str | None = None  # contract track only: confirmed | conditional | excluded | unknown (R-03, D-19)
+    c2c_evidence: list = field(default_factory=list)
+    c2c_condition: str | None = None
     track: str = "fulltime"
     rate_min: float | None = None
     rate_max: float | None = None
@@ -480,18 +432,103 @@ class Requirement:
     contact_name: str | None = None
 
 
+C2C_TERM = r"(?:c2c|c-2-c|c\s*2\s*c|corp(?:oration)?[- ]?(?:to|2)[- ]?corp(?:oration)?)"
+P_C2C_TERM = re.compile(rf"\b{C2C_TERM}\b", re.I)
+_NEG_WORD = r"(?:no|not|non|never|cannot|can't|can ?not|unable to|without|don'?t|do not|doesn'?t|does not|won'?t|will not|isn'?t|aren'?t|nor)"
+# "no C2C", "not open to C2C", "we do not work on corp-to-corp" (negation up to 4 words before, no comma between)
+C2C_NEG_BEFORE = re.compile(rf"\b{_NEG_WORD}\b(?:\s+[\w/'-]+){{0,4}}?\s*$", re.I)
+_REFUSED = (r"(?:allowed|accepted|acceptable|considered|entertained|possible|an option|available|supported|welcome|"
+            r"ok(?:ay)?|eligible|permitted|encouraged|preferred|workable)")
+# "C2C not allowed", "corp to corp is not accepted", "C2C candidates will not be considered", "C2C: No"
+C2C_NEG_AFTER = re.compile(
+    rf"^\s*(?:[:\-–=]\s*)?(?:[\w/]+\s+){{0,3}}?(?:is|are|will|would|can|shall)?\s*(?:not|n't|never)\s+(?:be\s+)?{_REFUSED}\b|"
+    rf"^\s*(?:is|are)?\s*(?:disallowed|prohibited|excluded|not\s+an?\s+option)\b|"
+    rf"^\s*[:\-–=(]\s*(?:no|n/?a|none|not (?:allowed|accepted))\b", re.I)
+# conditional availability: "C2C through approved vendors only", "C2C for USC/GC only"
+C2C_CONDITION = re.compile(
+    r"\b(?:approved|preferred|prime|existing|registered|empanel+ed|pre-?approved|authori[sz]ed|listed|onboarded)\s+"
+    r"(?:vendors?|partners?|suppliers?|implementation partners?)\b|\bvendor list\b|"
+    r"\bonly (?:through|via|with) (?:our |an? |the )?(?:approved |preferred )?(?:vendors?|partners?|msp|vms)\b|"
+    r"\bthrough (?:the |our )?(?:msp|vms)\b|"
+    r"\b(?:for |with )?(?:usc|us citizens?|gc|green card(?: holders?)?|gc[- ]?ead|h-?1b)(?:\s*(?:/|,|or|and)\s*"
+    r"(?:usc|us citizens?|gc|green card(?: holders?)?|gc[- ]?ead|h-?1b))*\s+(?:candidates\s+)?only\b|"
+    r"\b(?:employer|vendor) must be\b", re.I)
+# "W2 only", "no third party", "direct candidates only": C2C not possible, without naming it
+W2_ONLY = re.compile(r"\bw-?2\s*(?:\(\s*)?(?:only|candidates only|employees only|basis only)\b|\bonly\s+(?:on\s+)?w-?2\b|"
+                     r"\b(?:no|not)\s+(?:third[- ]part(?:y|ies)|3rd[- ]part(?:y|ies)|vendors?|layers?|sub-?vendors?|"
+                     r"subcontractors?|agencies|staffing (?:firms|agencies))\b|\bdirect (?:candidates|applicants) only\b", re.I)
+CLAUSE_SPLIT = re.compile(r"[\n;!?|•]+|(?<!\b[A-Z][a-z])(?<!\b[A-Z])\.(?=\s|$)")
+P_NO_1099 = re.compile(r"\b(?:no|not)\s+(?:[\w-]+\s*/\s*){0,2}1099\b|\b1099\s*(?:is\s+|are\s+)?not\s+(?:allowed|accepted|an option)", re.I)
+
+
+@dataclass
+class C2CEvidence:
+    status: str = "unknown"  # confirmed | conditional | excluded | unknown
+    evidence: list = field(default_factory=list)  # exact clauses, as written
+    condition: str | None = None
+    contradictory: bool = False
+
+
+def analyze_c2c(text: str) -> C2CEvidence:
+    """Clause-level C2C reading (D-19). Only explicit statements count; nothing is inferred from the sender,
+    the rate or the company. Contradictory statements leave the status unknown (shown with both quotes)."""
+    neg, cond, pos, w2only = [], [], [], []
+    condition = None
+    for clause in CLAUSE_SPLIT.split(text or ""):
+        cl = clause.strip()
+        if not cl:
+            continue
+        quote = re.sub(r"\s+", " ", cl)[:160]
+        mentions = list(P_C2C_TERM.finditer(cl))
+        for m in mentions:
+            before, after = cl[:m.start()], cl[m.end():]
+            if C2C_NEG_BEFORE.search(before[-60:]) or C2C_NEG_AFTER.search(after[:80]):
+                neg.append(quote)
+                break
+            window = cl[max(0, m.start() - 80): m.end() + 100]
+            c = C2C_CONDITION.search(window)
+            if c:
+                cond.append(quote)
+                condition = condition or c.group(0).strip()
+                break
+            pos.append(quote)
+            break
+        if not mentions and W2_ONLY.search(cl):
+            w2only.append(quote)
+    dedup = lambda xs: list(dict.fromkeys(xs))  # noqa: E731
+    neg, cond, pos, w2only = dedup(neg), dedup(cond), dedup(pos), dedup(w2only)
+    if neg and (pos or cond):
+        return C2CEvidence("unknown", (neg + pos + cond)[:4], None, True)
+    if neg:
+        return C2CEvidence("excluded", (neg + w2only)[:4])
+    if cond:
+        return C2CEvidence("conditional", cond[:4], condition)
+    if pos and w2only:
+        return C2CEvidence("unknown", (pos + w2only)[:4], None, True)
+    if pos:
+        return C2CEvidence("confirmed", pos[:4])
+    if w2only:
+        return C2CEvidence("excluded", w2only[:4])
+    return C2CEvidence("unknown", [])
+
+
 def classify_arrangement(text: str, employment_type: str | None = None) -> tuple[str, list[str], bool]:
+    arr, found, no_c2c, _ = classify_arrangement_full(text, employment_type)
+    return arr, found, no_c2c
+
+
+def classify_arrangement_full(text: str, employment_type: str | None = None) -> tuple[str, list[str], bool, C2CEvidence]:
     t = f"{employment_type or ''}\n{text or ''}"
     found = []
-    no_c2c = bool(P_NO_C2C.search(t))
-    t_wo_neg = P_NO_C2C.sub(" ", t)
-    if P_C2C.search(t_wo_neg):
+    c2c = analyze_c2c(t)
+    no_c2c = c2c.status == "excluded"
+    if c2c.status in ("confirmed", "conditional"):
         found.append("c2c")
     if P_C2H.search(t):
         found.append("c2h")
     if P_W2.search(t):
         found.append("w2")
-    if P_1099.search(t):
+    if P_1099.search(P_NO_1099.sub(" ", t)):
         found.append("1099")
     et = (employment_type or "").lower()
     is_contract_type = bool(re.search(r"contract|temporary|freelance|consult", et))
@@ -513,9 +550,20 @@ def classify_arrangement(text: str, employment_type: str | None = None) -> tuple
         arr = "fulltime"
     elif "contract" in found:
         arr = "contract_unspecified"
+    elif c2c.status == "excluded" or c2c.contradictory:
+        arr = "contract_unspecified"  # "No C2C" / "C2C ... W2 only" are contract posts even without the word
     else:
         arr = "unknown"
-    return arr, found, no_c2c
+    return arr, found, no_c2c, c2c
+
+
+def c2c_status_of(track: str, found: list[str], no_c2c: bool) -> str | None:
+    """Back-compat helper: contract track only. Prefer analyze_c2c (it also returns conditional + evidence)."""
+    if track != "contract":
+        return None
+    if no_c2c:
+        return "excluded"
+    return "confirmed" if "c2c" in found else "unknown"
 
 
 def parse_duration(text: str) -> tuple[str | None, float | None]:
@@ -535,7 +583,7 @@ def parse_duration(text: str) -> tuple[str | None, float | None]:
 
 def parse_requirement(text: str, *, employment_type: str | None = None, sender: str | None = None) -> Requirement:
     r = Requirement()
-    r.arrangement, r.arrangements_found, r.no_c2c = classify_arrangement(text, employment_type)
+    r.arrangement, r.arrangements_found, r.no_c2c, c2c = classify_arrangement_full(text, employment_type)
     r.track = "contract" if r.arrangement in CONTRACT_ARRANGEMENTS else "fulltime"
     comp = parse_compensation(text)
     r.rate_min, r.rate_max = comp.rate_min, comp.rate_max
@@ -547,6 +595,8 @@ def parse_requirement(text: str, *, employment_type: str | None = None, sender: 
             and (r.rate_min or r.duration_months)):
         r.arrangement = "w2_contract"
         r.track = "contract"
+    if r.track == "contract":
+        r.c2c_status, r.c2c_evidence, r.c2c_condition = c2c.status, c2c.evidence, c2c.condition
     emails = [e for e in P_EMAIL.findall(text or "") if not re.search(r"(noreply|no-reply|donotreply|example\.(com|org))", e, re.I) or "example" in e]
     if sender:
         m = P_EMAIL.search(sender)

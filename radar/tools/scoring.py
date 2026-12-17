@@ -155,13 +155,30 @@ def arrangement_score(job: dict, cfg: dict) -> tuple[float, str]:
     arr = job.get("arrangement") or "unknown"
     s = float(scores.get(arr, 0.5))
     note = arr.replace("_", " ")
-    if (job.get("sponsorship_flags") or {}).get("no_c2c") and arr != "c2c":
+    c2c = job.get("c2c_status")
+    if c2c == "excluded" or ((job.get("sponsorship_flags") or {}).get("no_c2c") and arr != "c2c"):
         s = min(s, 0.3)
         note += " (no C2C)"
+    elif c2c == "conditional":
+        s = min(s, 0.8)  # depends on a condition you may not meet (e.g. approved vendors only)
+        note += f" (C2C conditional: {job.get('c2c_condition') or 'see evidence'})"
+    elif c2c == "unknown":
+        note += " (C2C not stated or contradictory: ask the recruiter)"
+    elif c2c == "confirmed" and arr != "c2c":
+        note += " (C2C accepted)"
     return s, note
 
 
-def eligibility_blocker(job: dict) -> str | None:
+def contract_blocker(job: dict, cfg: dict | None) -> str | None:
+    """Personal 1099 does not fit an existing employer arrangement (R-03): 1099-only posts are blocked unless
+    tracks.contract.allow_1099 is true. A post that also offers C2C is classified C2C and never lands here."""
+    if job.get("track") != "contract" or job.get("arrangement") != "1099":
+        return None
+    allow = bool(((cfg or {}).get("tracks", {}).get("contract", {}) or {}).get("allow_1099", False))
+    return None if allow else "1099 only (personal 1099 not allowed; see Settings)"
+
+
+def eligibility_blocker(job: dict, cfg: dict | None = None) -> str | None:
     f = job.get("sponsorship_flags") or {}
     if job.get("is_us") is False:
         return "location outside the US"
@@ -173,7 +190,7 @@ def eligibility_blocker(job: dict) -> str | None:
         return "no H-1B candidates"
     if job.get("track") == "fulltime" and job.get("sponsorship_status") == "explicit_no":
         return "no visa sponsorship"
-    return None
+    return contract_blocker(job, cfg)
 
 
 def score_job(job: dict, company: dict | None, cfg: dict, match: dict | None) -> dict:
@@ -198,7 +215,7 @@ def score_job(job: dict, company: dict | None, cfg: dict, match: dict | None) ->
     rel = job.get("role_relevance")
     factor = 0.5 + 0.5 * min(1.0, rel) if rel is not None else 1.0
     total *= factor
-    blocker = eligibility_blocker(job)
+    blocker = eligibility_blocker(job, cfg)
     if blocker:
         total = min(total, 20.0)
     parts = [f"{k.replace('_', ' ')} {v:.2f} ({why})" for k, (v, why) in sorted(comps.items(), key=lambda kv: -weights.get(kv[0], 0)) if weights.get(k)]
@@ -212,9 +229,117 @@ def score_job(job: dict, company: dict | None, cfg: dict, match: dict | None) ->
 # ---------------------------------------------------------------- verification helpers
 
 
-def dedup_key(company_name: str, title: str, location: str | None) -> str:
-    t = re.sub(r"[^a-z0-9 ]", " ", (title or "").lower())
-    t = re.sub(r"\b(sr|senior|ii|iii|iv|remote|us|usa|hybrid|contract|ft)\b", " ", t)
-    t = " ".join(t.split())
-    loc = "remote" if re.search(r"remote", (location or ""), re.I) else (location or "").lower().split(",")[0].strip()
-    return f"{normalize_company_name(company_name)}|{t}|{loc}"
+# Duplicate detection (D-03). Distinct requisitions must never be merged: "SDET", "Senior SDET", "SDET II" and
+# "SDET III" at one company are four jobs. Two listings are the same job only on positive evidence.
+
+SENIORITY_TOKENS = {
+    "intern": "intern", "internship": "intern", "junior": "junior", "jr": "junior", "associate": "junior", "entry": "junior",
+    "mid": "mid", "intermediate": "mid", "senior": "senior", "sr": "senior", "staff": "staff", "principal": "principal",
+    "lead": "lead", "distinguished": "distinguished", "head": "head", "chief": "chief",
+    "i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "1": "1", "2": "2", "3": "3", "4": "4", "5": "5",
+}
+TITLE_NOISE = re.compile(r"\b(remote|hybrid|on-?site|onsite|contract|contractor|contract to hire|c2h|c2c|w2|full[- ]?time|"
+                         r"part[- ]?time|ft|pt|us|usa|united states|temporary|temp|perm|permanent|urgent|immediate|needed|"
+                         r"opening|position|role|job)\b")
+REQ_ID = re.compile(r"\b(?:req(?:uisition)?|job|position|posting)\s*(?:id|#|no\.?|number|code)\s*[:#]?\s*([A-Z]{0,5}[-_]?\d{3,}[A-Z0-9-]*)"
+                    r"|\b(?:req(?:uisition)?)\s*[:#]\s*([A-Z]{0,5}[-_]?\d{3,}[A-Z0-9-]*)", re.I)
+def seniority_of(title: str) -> frozenset[str]:
+    words = re.findall(r"[a-z0-9]+", (title or "").lower())
+    return frozenset(SENIORITY_TOKENS[w] for w in words if w in SENIORITY_TOKENS and not (w == "lead" and "team" in words))
+
+
+def core_title(title: str) -> str:
+    t = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", (title or "").lower())  # "(Remote)", "[Contract]"
+    t = re.sub(r"[^a-z0-9+#/ ]", " ", t)
+    t = TITLE_NOISE.sub(" ", t)
+    t = " ".join(w for w in t.split() if w not in SENIORITY_TOKENS)
+    return t
+
+
+def requisition_id(*texts: str | None) -> str | None:
+    for t in texts:
+        m = REQ_ID.search(t or "")
+        if m:
+            return (m.group(1) or m.group(2)).upper().strip("-_")
+    return None
+
+
+def normalize_url(url: str | None) -> str | None:
+    """Identity-preserving URL key (D-14): canonical job links, tracking removed, unknown parameters kept."""
+    from radar.tools.urls import job_identity
+
+    return job_identity(url)
+
+
+def location_key(location: str | None) -> str | None:
+    if not location:
+        return None
+    if re.search(r"remote|anywhere", location, re.I):
+        return "remote"
+    return re.sub(r"[^a-z ]", "", location.lower().split(",")[0]).strip() or None
+
+
+def _same_host_distinct_links(a: dict, b: dict) -> bool:
+    """Two application links on the same ATS/job board that identify different jobs (two Indeed jk's, two
+    Greenhouse job ids) are two openings."""
+    from urllib.parse import urlsplit
+
+    from radar.tools.urls import is_application_url
+
+    ua, ub = normalize_url(a.get("apply_url")), normalize_url(b.get("apply_url"))
+    if not ua or not ub or ua == ub or not (is_application_url(a.get("apply_url")) and is_application_url(b.get("apply_url"))):
+        return False
+    return urlsplit("https://" + ua).hostname == urlsplit("https://" + ub).hostname
+
+
+def duplicate_verdict(a: dict, b: dict) -> tuple[str, str]:
+    """a/b: company, title, location, source, external_id, board_id, apply_url, description.
+
+    -> (verdict, reason), verdict one of
+       same      positive identity evidence (same record / requisition id / application URL / matching descriptions)
+       possible  same company, title (incl. seniority) and location, but nothing more to compare
+       distinct  hard evidence of two openings (same ATS board, different requisition ids or job links); a
+                 duplicate group may never contain a distinct pair, directly or through a third listing (D-16)
+       different not the same job (company, seniority, title, location or description differ)
+    """
+    from rapidfuzz import fuzz
+
+    if a.get("source") == b.get("source") and a.get("external_id") and a.get("external_id") == b.get("external_id"):
+        return "same", "same source record"
+    if a.get("board_id") and a.get("board_id") == b.get("board_id"):
+        return "distinct", "distinct requisitions on the same board"  # an ATS gives every opening its own id
+    ca, cb = normalize_company_name(a.get("company") or ""), normalize_company_name(b.get("company") or "")
+    if not ca or not cb or (ca != cb and fuzz.token_sort_ratio(ca, cb) < 92):
+        return "different", "different company"
+    ra = requisition_id(a.get("title"), a.get("description"))
+    rb = requisition_id(b.get("title"), b.get("description"))
+    if ra and rb:
+        return ("same", "same requisition id") if ra == rb else ("distinct", "different requisition ids")
+    ua, ub = normalize_url(a.get("apply_url")), normalize_url(b.get("apply_url"))
+    if ua and ua == ub:
+        return "same", "same application URL"
+    if _same_host_distinct_links(a, b):
+        return "distinct", "different job links on the same job site"
+    if seniority_of(a.get("title")) != seniority_of(b.get("title")):
+        return "different", "different seniority"
+    ta, tb = core_title(a.get("title")), core_title(b.get("title"))
+    if not ta or not tb or fuzz.token_sort_ratio(ta, tb) < 92:
+        return "different", "different title"
+    la, lb = location_key(a.get("location")), location_key(b.get("location"))
+    if la and lb and la != lb:
+        return "different", "different location"
+    da, db = (a.get("description") or "")[:3000], (b.get("description") or "")[:3000]
+    if len(da) >= 300 and len(db) >= 300:
+        sim = fuzz.token_set_ratio(da.lower(), db.lower())
+        if sim < 70:
+            return "different", f"different descriptions ({sim:.0f}%)"
+        return "same", f"same title, company and location; descriptions {sim:.0f}% similar"
+    return "possible", "same title, company and location"
+
+
+def is_duplicate(a: dict, b: dict) -> tuple[bool, str]:
+    """Pairwise view (evals): same or possible -> duplicate. Grouping uses duplicate_verdict directly."""
+    v, why = duplicate_verdict(a, b)
+    return v in ("same", "possible"), why
+
+

@@ -11,6 +11,69 @@ from radar.tools.gov import INBOX
 from radar.tools.text import extract_skills
 
 ui.page("Settings", "⚙️")
+
+
+def gov_checklist(cfg: dict) -> None:
+    """G-01/G-02: the exact files expected, their import progress, rejected rows, validation, and Retry (D-06)."""
+    from pathlib import Path
+
+    from radar.agents.common import GOV_MAX_ATTEMPTS
+    from radar.models import GovFile
+    from radar.tools.gov import expected_files
+
+    with ui.session_scope() as s:
+        files = [{"id": g.id, "name": Path(g.path).name, "kind": g.kind, "fy": g.fiscal_year, "status": g.status,
+                  "stage": g.stage or "-", "rows": g.rows, "accepted": g.rows_accepted, "rejected": g.rejected or {},
+                  "validation": g.validation or {}, "error": g.error, "attempts": g.attempts or 1,
+                  "retry": bool(g.retry_requested), "updated": g.updated_at or g.ingested_at}
+                 for g in s.query(GovFile).order_by(GovFile.id.desc())]
+    by_name = {}
+    for f in files:
+        by_name.setdefault(f["name"].lower(), f)
+    fys = cfg["sources"]["gov_inbox"].get("fiscal_years", [2024, 2025, 2026])
+    rows = []
+    for e in expected_files(fys):
+        f = by_name.get(e["file_name"].lower())
+        if e["kind"] == "USCIS":
+            f = next((x for x in files if x["kind"] == "USCIS"), None)
+        state = ("missing" if not f else {"ingested": "imported", "processing": f"importing ({f['stage']})",
+                                           "failed": "failed", "skipped": "skipped"}.get(f["status"], f["status"]))
+        rows.append({"file": e["file_name"], "required": "required" if e["required"] else "optional", "status": state,
+                     "rows read": f and f["rows"], "rows used": f and f["accepted"],
+                     "rejected": f and sum(f["rejected"].values()), "where": e["where"]})
+    import pandas as pd
+
+    df = pd.DataFrame(rows)
+    st.markdown(f"**Checklist:** {sum(df.status == 'imported')} imported · {sum(df.status == 'failed')} failed · "
+                f"{sum((df.status == 'missing') & (df.required == 'required'))} required files missing")
+    st.dataframe(df, hide_index=True, width="stretch")
+    if not files:
+        return
+    st.markdown("**Imports** (newest first)")
+    for f in files:
+        icon = {"ingested": "✅", "failed": "❌", "processing": "⏳"}.get(f["status"], "•")
+        with st.expander(f"{icon} {f['name']} · {f['kind']} FY{f['fy'] or '?'} · {f['status']} · stage {f['stage']}"):
+            st.caption(f"attempt {f['attempts']} of {GOV_MAX_ATTEMPTS} automatic · last update {f['updated']:%Y-%m-%d %H:%M} UTC")
+            c1, c2 = st.columns(2)
+            c1.markdown(f"Rows read: **{f['rows'] if f['rows'] is not None else '-'}** · "
+                        f"rows used: **{f['accepted'] if f['accepted'] is not None else '-'}**")
+            if f["rejected"]:
+                c1.markdown("Rejected rows by reason:")
+                c1.table({"reason": list(f["rejected"]), "rows": list(f["rejected"].values())})
+            if f["validation"]:
+                c2.markdown("Validation:")
+                c2.table({"check": list(f["validation"]),
+                          "result": ["pass" if v.get("ok") else "FAIL" for v in f["validation"].values()],
+                          "detail": [str(v.get("detail", "")) for v in f["validation"].values()]})
+            if f["error"]:
+                st.error(f["error"])
+            if f["retry"]:
+                st.info("Retry requested: the Sponsor Discovery agent re-imports it on its next run.")
+            elif f["status"] in ("failed", "ingested") and st.button(
+                    "Retry import" if f["status"] == "failed" else "Re-import", key=f"gov_retry_{f['id']}"):
+                with ui.session_scope() as s:
+                    s.get(GovFile, f["id"]).retry_requested = True
+                st.success("Queued. It will be picked up on the next Sponsor Discovery run.")
 cfg = load_config()
 st.caption("Changes are saved to `data/settings.override.yaml` (merged over config/radar.yaml) and picked up by the worker "
            "on its next cycle; no restart or code change needed. Changing weights/preferences triggers re-scoring.")
@@ -40,12 +103,16 @@ with tabs[0]:
         rt2 = r2.number_input("Target to ($/hr)", 20, 400, int(ct["rate_target_max"]))
         st.markdown("Arrangement acceptability (0-1)")
         arr = {k: st.slider(k, 0.0, 1.0, float(v), 0.05, key=f"arr_{k}") for k, v in ct["arrangement_scores"].items()}
+        allow_1099 = st.checkbox("Allow personal 1099 contracts", bool(ct.get("allow_1099", False)),
+                                 help="Off: 1099-only posts are shown as ineligible and never alerted. Posts that also "
+                                      "offer C2C are treated as C2C either way.")
     if st.button("Save preferences", type="primary"):
         save_override({"search": {"local_cities": [c.strip() for c in cities.split(",") if c.strip()], "relocation_ok": relocate,
                                   "freshness_hours_preferred": int(fresh)},
                        "tracks": {"fulltime": {"salary_min": smin, "salary_target_min": smin_t, "salary_target_max": smax_t,
                                                "preferred_company_size": list(size)},
-                                  "contract": {"rate_min_hourly": rmin, "rate_target_min": rt1, "rate_target_max": rt2, "arrangement_scores": arr}}})
+                                  "contract": {"rate_min_hourly": rmin, "rate_target_min": rt1, "rate_target_max": rt2, "arrangement_scores": arr,
+                                               "allow_1099": allow_1099}}})
         st.success("Saved.")
 
 with tabs[1]:
@@ -154,7 +221,7 @@ with tabs[6]:
    (name the file e.g. `uscis_datahub_FY2025.csv`).
 
 Keep the original DOL file names: the fiscal year is read from them. Start with the newest LCA file to get results fastest.""")
-    st.dataframe(ui.q("SELECT path, kind, fiscal_year, rows, status, error, ingested_at FROM gov_file ORDER BY id DESC"), hide_index=True, width="stretch")
+    gov_checklist(cfg)
 
 with tabs[7]:
     sec = secrets()
@@ -163,3 +230,19 @@ with tabs[7]:
               "SEC User-Agent (M3)": ["set" if sec.radar_sec_user_agent else "not set"],
               "Anthropic API key (optional, M4)": ["set" if sec.anthropic_api_key else "not set"],
               "OpenAI API key (optional, M4)": ["set" if sec.openai_api_key else "not set"]})
+    from radar.tools.mail import mail_status
+
+    st.markdown("**Email connectors** (read-only; see docs/EMAIL_SETUP.md):")
+    st.table({p: [mail_status(None, p)["state"].replace("_", " "), mail_status(None, p)["detail"]] for p in ("gmail", "outlook")})
+    st.caption("Safe default: the radar reads only the labels/folders you list here (e.g. a Gmail filter that labels "
+               "job alerts and recruiter mail as `Jobs`). `python -m radar.cli email-labels gmail` lists your labels; "
+               "`python -m radar.cli email-preview gmail` shows what would be imported, without saving anything.")
+    gsrc, osrc = cfg["sources"].get("gmail", {}), cfg["sources"].get("outlook", {})
+    m1, m2 = st.columns(2)
+    glabels = m1.text_input("Gmail labels to read (comma separated)", ", ".join(gsrc.get("labels") or []))
+    gall = m1.checkbox("Search my whole Gmail with the job query instead (not recommended)", bool(gsrc.get("search_all_mail")))
+    ofolders = m2.text_input("Outlook folders to read (comma separated)", ", ".join(osrc.get("folders") or []))
+    if st.button("Save mailbox selection"):
+        save_override({"sources": {"gmail": {"labels": [x.strip() for x in glabels.split(",") if x.strip()], "search_all_mail": gall},
+                                   "outlook": {"folders": [x.strip() for x in ofolders.split(",") if x.strip()]}}})
+        st.success("Saved.")

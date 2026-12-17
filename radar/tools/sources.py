@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 from radar.config import DATA_DIR
 from radar.connectors.base import parse_iso
 from radar.runtime import tool
-from radar.tools.text import P_EMAIL, domain_of, html_to_text
+from radar.tools.text import domain_of, html_to_text
 
 # ---------------------------------------------------------------- Y Combinator
 
@@ -76,23 +76,37 @@ def hn_post_kind(header: str, body: str) -> str:
 HN_ROLE = re.compile(r"engineer|developer|architect|\bsdet\b|\bqa\b|\btest|scientist|designer|manager|\blead\b|head of|"
                      r"director|analyst|devops|\bsre\b|programmer|specialist|consultant|founding|staff|principal", re.I)
 HN_LOC = re.compile(r"remote|onsite|on-site|hybrid|,\s*[A-Z]{2}\b|\b(US|USA|NYC|SF|EU|UK)\b|york|francisco|anywhere", re.I)
-HN_NOT_FIELD = re.compile(r"^\$|https?://|^\d|\bsalary\b|\bequity\b|\bbonus\b|\d+\s?k\b", re.I)
+# Not a title/location: pay, equity, links, bare domains, numbers (but "100% Remote" is a location)
+HN_NOT_FIELD = re.compile(r"^\$|[€£]\s?\d|https?://|www\.|^[\w-]+\.(?:com|io|ai|co|us|dev|app|org|net)\b|^\d(?![\d.]*\s*%)|"
+                          r"\bsalary\b|\bequity\b|\bbonus\b|\d+\s?k\b|\b(?:usd|eur|gbp)\b|citizen|clearance|\bvisa\b", re.I)
+HN_GLOBAL = re.compile(r"worldwide|\bglobal\b|anywhere", re.I)
+HN_PLACEHOLDER = re.compile(r"^\[[^\]]*\]$")
 
 
 def hn_header_fields(header: str) -> dict:
     """Company | Role | Location | tags... -> fields. Shared by ingest and re-parsing of stored posts."""
     from radar.tools.text import parse_location
 
-    segs = [s.strip() for s in re.split(r"\s*\|\s*", header) if s.strip()]
-    company = re.sub(r"\s*\(.*?\)\s*", " ", segs[0]).strip() if segs else "Unknown"
-    company = re.sub(r"https?://\S+", "", company).strip(" -–:") or (segs[0] if segs else "Unknown")
-    rest = [s for s in segs[1:] if s.lower() not in HN_TAGS]
+    # markdown emphasis and template placeholders ("[Location / Remote Policy]") are not fields
+    segs = [s.strip(" *_") for s in re.split(r"\s*\|\s*", header)]
+    segs = [s for s in segs if s and not HN_PLACEHOLDER.match(s)]
+    first = segs[0] if segs else "Unknown"
+    hiring = re.match(r"^(.*?)\s+(?:is\s+)?hiring\s*[:\-–]\s*(.+)$", first, re.I)  # "Acme Is Hiring: AI Engineers"
+    company = re.sub(r"\s*\(.*?\)\s*", " ", hiring.group(1) if hiring else first).strip()
+    company = re.sub(r"https?://\S+", "", company).strip(" -–:") or first
+    rest = ([hiring.group(2)] if hiring else []) + [s for s in segs[1:] if s.lower() not in HN_TAGS]
     candidates = [s for s in rest if not HN_NOT_FIELD.search(s)]
-    title = next((s for s in candidates if HN_ROLE.search(s) and len(s) <= 120), None) or (candidates[0] if candidates else header[:120])
-    # A location segment is short and either looks like one or names a place the location parser recognizes
-    # ("Bangkok, Thailand"), so non-US posts are not mistaken for US ones.
-    loc_segs = [s for s in candidates if s != title and len(s) <= 80
-                and (HN_LOC.search(s) or parse_location(s).is_us is not None)]
+
+    def is_loc(s: str) -> bool:
+        # short, and either looks like a location or names a place the gazetteer resolves ("Bangkok, Thailand")
+        return len(s) <= 80 and bool(HN_LOC.search(s) or parse_location(s).is_us is not None or HN_GLOBAL.search(s))
+
+    locish = {s for s in candidates if is_loc(s)}
+    title = (next((s for s in candidates if HN_ROLE.search(s) and len(s) <= 120 and s not in locish), None)
+             or next((s for s in candidates if HN_ROLE.search(s) and len(s) <= 120), None)
+             or next((s for s in candidates if s not in locish and len(s) <= 120), None)
+             or header[:120])
+    loc_segs = [s for s in candidates if s != title and s in locish]
     tags = {s.lower() for s in segs if s.lower() in HN_TAGS}
     up = header.upper()
     return {
@@ -139,9 +153,6 @@ def parse_hn_post(post: dict) -> dict:
 
 # ---------------------------------------------------------------- email / text inbox
 
-JOB_LINK_HOSTS = r"(dice\.com/job-detail|linkedin\.com/(?:comm/)?jobs/view|indeed\.com/(?:viewjob|rc/clk|pagead)|ziprecruiter\.com/(?:c|k|jobs)|glassdoor\.com/job-listing|monster\.com/job-openings)"
-
-
 def inbox_dir() -> Path:
     p = DATA_DIR / "inbox" / "email"
     p.mkdir(parents=True, exist_ok=True)
@@ -159,20 +170,6 @@ def email_scan_inbox(ctx, processed_hashes: list[str]) -> list[dict]:
         if digest not in seen:
             out.append({"path": str(f), "sha256": digest})
     return out
-
-
-TITLE_PREFIX = re.compile(r"^\s*(?:re:|fw:|fwd:|\[[^\]]*\]|urgent(?:ly)?|immediate|hot|new|need(?:ed)?|hiring|requirement|req|job|position|opening|opportunity|role|direct client|onsite|remote)\s*[:\-–|]*\s*", re.I)
-
-
-def _clean_subject(subject: str) -> str:
-    s = subject or ""
-    for _ in range(4):
-        s2 = TITLE_PREFIX.sub("", s)
-        if s2 == s:
-            break
-        s = s2
-    s = re.split(r"\s+[-–|@]\s+|\s+\bat\b\s+|\s+\bin\b\s+(?=[A-Z])", s)[0]
-    return s.strip(" -:|") or subject
 
 
 @tool("email.parse_file", category="source", description="Parse an alert/requirement email or text file into raw postings", log_calls=False)
@@ -200,37 +197,7 @@ def email_parse_file(ctx, path: str) -> list[dict]:
         m = re.match(r"(?i)subject\s*:\s*(.+)", first)
         subject, body_text = (m.group(1), rest) if m else ("", txt)
         date = datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc).replace(tzinfo=None)
-    digest = hashlib.sha256(raw).hexdigest()[:16]
-    # Multi-job alert digests (Dice / LinkedIn / Indeed ...): one posting per job link.
-    postings = []
-    if body_html:
-        soup = BeautifulSoup(body_html, "lxml")
-        for a in soup.find_all("a", href=True):
-            href, text = a["href"], a.get_text(" ", strip=True)
-            if re.search(JOB_LINK_HOSTS, href, re.I) and 6 <= len(text) <= 140:
-                container = a.find_parent(["tr", "td", "div", "table"]) or a
-                ctx_text = container.get_text(" ", strip=True)[:600]
-                postings.append({"external_id": hashlib.sha256(href.split("?")[0].encode()).hexdigest()[:20],
-                                 "title": text, "description": ctx_text, "apply_url": href, "company": None,
-                                 "sender": sender, "posted_at": date, "kind": "alert_link"})
-    if len(postings) >= 2:
-        uniq = {p["external_id"]: p for p in postings}
-        return list(uniq.values())
-    # Single requirement email.
-    body = body_text or ""
-    title = None
-    m = re.search(r"(?im)^\s*(?:job\s*title|position|role|title|requirement)\s*[:\-]\s*(.+)$", body)
-    if m:
-        title = m.group(1).strip()
-    title = (title or _clean_subject(subject) or "Untitled requirement")[:300]
-    client = re.search(r"(?im)^\s*(?:end\s+)?client\s*[:\-]\s*(.+)$", body)
-    vendor_domain = None
-    em = P_EMAIL.search(sender or "") or P_EMAIL.search(body)
-    if em:
-        vendor_domain = em.group(0).split("@")[1].lower()
-    company = (client.group(1).strip()[:120] if client else None) or (vendor_domain.split(".")[0].title() if vendor_domain and not re.search(r"gmail|yahoo|outlook|hotmail", vendor_domain) else "Unknown (recruiter email)")
-    loc = re.search(r"(?im)^\s*(?:location|work\s*location|job\s*location)\s*[:\-]\s*(.+)$", body)
-    link = re.search(r"https?://\S+", body)
-    return [{"external_id": digest, "title": title, "description": f"{subject}\n{body}".strip(), "apply_url": link.group(0).rstrip(".,)") if link else None,
-             "company": company, "location": loc.group(1).strip()[:200] if loc else None, "sender": sender,
-             "posted_at": date, "kind": "requirement"}]
+    # relevance is not applied to the drop folder: the user put the file there on purpose
+    from radar.tools.email_parse import parse_message
+
+    return parse_message(subject=subject, sender=sender, date=date, text=body_text, html=body_html, ref=f"file:{p.name}")

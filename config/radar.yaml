@@ -27,6 +27,9 @@ tracks:
     # Arrangement acceptability score 0..1. C2C is compatible with your existing employer arrangement.
     arrangement_scores: {c2c: 1.0, c2h: 0.8, w2_contract: 0.4, "1099": 0.4, contract_unspecified: 0.7, fulltime: 0.0, unknown: 0.5}
     min_duration_months: 3
+    # Personal 1099 is not compatible with an existing employer arrangement: 1099-only posts are blocked
+    # (shown, never recommended or alerted) unless this is true. "C2C or 1099" posts are C2C and not blocked.
+    allow_1099: false
 
 # Role families: title patterns are case-insensitive regular expressions.
 roles:
@@ -115,7 +118,29 @@ ranking:
 sources:
   yc:            {enabled: true, interval_minutes: 720, url: 'https://yc-oss.github.io/api/companies/hiring.json'}
   hn_hiring:     {enabled: true, interval_minutes: 360, months_back: 2}
-  email_inbox:   {enabled: true, interval_minutes: 15, stale_after_days: 14}
+  email_inbox:   {enabled: true, interval_minutes: 15, stale_after_days: 14}   # manual drop folder (fallback)
+  # Email Discovery Agent: read-only mailbox sync (see docs/EMAIL_SETUP.md). Interval 15-30 min recommended.
+  # Without credentials the agent is not scheduled and shows 'awaiting OAuth client credentials'.
+  # Mailboxes (read-only). Safe default (D-18): nothing is read until you select labels/folders. Backlogs drain
+  # newest-first across runs and the sync point only advances when nothing is left unread (D-13).
+  gmail:
+    enabled: true
+    interval_minutes: 20
+    initial_lookback_days: 7     # first sync window (safe initial mode); later syncs continue from the sync point
+    lookback_days: 14            # never look further back than this
+    max_messages_per_run: 200    # read per run; the rest stays in the backlog for the next run
+    max_list_ids: 5000
+    labels: []                   # REQUIRED: e.g. ['Jobs']; see `python -m radar.cli email-labels gmail`
+    search_all_mail: false       # opt-in: search the whole mailbox with `query` instead of labels
+    query: ''                    # Gmail search syntax; empty = built-in job-alert/recruiter query
+  outlook:
+    enabled: true
+    interval_minutes: 20
+    initial_lookback_days: 7
+    lookback_days: 14
+    max_messages_per_run: 200
+    max_list_ids: 5000
+    folders: []                  # REQUIRED: e.g. ['Jobs'] or ['inbox']; see `python -m radar.cli email-labels outlook`
   gov_inbox:     {enabled: true, interval_minutes: 60, fiscal_years: [2024, 2025, 2026]}
   career_monitoring:
     enabled: true
@@ -143,3 +168,8 @@ http:
   user_agent: 'OpportunityRadar/0.1 (personal job search tool; respects robots.txt)'
   timeout_seconds: 20
   max_retries: 3
+
+# Availability checks (D-17, D-18): HTTP 200 alone is never "open"; only validated application links are fetched.
+verification:
+  link_checks_per_run: 0       # paused for real-world use (MVP freeze); ATS feed monitoring is unaffected
+  ats_max_age_hours: 24        # ATS feed evidence older than this is "unknown", not "open"

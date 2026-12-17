@@ -9,7 +9,9 @@ from sqlalchemy import delete
 from radar.db import session_scope
 from radar.models import SponsorEvidence, SponsorStat
 from radar.runtime import AgentContext, AgentResult, tool
+from radar.tools import gov
 from radar.tools.gov import INBOX
+from radar.tools.sponsorship import combine_stats, source_from_keys, sponsor_status  # noqa: F401 (sponsor_status re-exported)
 
 NAME = "sponsor_discovery"
 PURPOSE = "Ingest DOL LCA/PERM and USCIS files; maintain employer sponsorship history and evidence"
@@ -30,43 +32,15 @@ def write_sponsor_records(ctx, company_id: int, stats: list[dict], evidence: lis
                 relevant_title_count=st.get("relevant") or 0, median_relevant_wage=st.get("median"),
                 max_relevant_wage=st.get("max"), worksite_states=st.get("worksite_states"),
                 h1b_dependent_share=st.get("dep_share"), latest_decision_date=str(st.get("latest") or "")[:20] or None,
-                source_file="aggregated"))
+                source_file=source_from_keys(st.get("keys") or ["unknown"])))
         s.flush()
-        existing = {c for (c,) in s.query(SponsorEvidence.case_number).filter(SponsorEvidence.company_id == company_id)}
+        # case numbers are globally unique: a case already stored (for this or a not-yet-merged company) is skipped
+        cases = [ev["case_number"] for ev in evidence]
+        existing = {c for (c,) in s.query(SponsorEvidence.case_number).filter(SponsorEvidence.case_number.in_(cases))} if cases else set()
         for ev in evidence:
             if ev["case_number"] in existing:
                 continue
             s.merge(SponsorEvidence(company_id=company_id, **{k: (str(v)[:300] if isinstance(v, str) else v) for k, v in ev.items()}))
-
-
-def sponsor_status(stats: list[dict], latest_fy: int) -> tuple[str, str]:
-    lca = [s for s in stats if s["program"] == "LCA"]
-    perm = [s for s in stats if s["program"] == "PERM"]
-    uscis = [s for s in stats if s["program"] == "USCIS"]
-    approvals = sum(s.get("certified") or 0 for s in uscis)
-    lca_cert = sum(s.get("certified") or 0 for s in lca)
-    recent = sum(s.get("certified") or 0 for s in lca if s.get("fiscal_year") == latest_fy)
-    rel = sum(s.get("relevant") or 0 for s in lca)
-    meds = [s["median"] for s in lca if s.get("median")]
-    perm_cert = sum(s.get("certified") or 0 for s in perm)
-    if approvals:
-        status = "h1b_approvals"
-    elif recent:
-        status = "recent_lca"
-    elif lca_cert:
-        status = "lca_history"
-    elif perm_cert:
-        status = "perm_only"
-    else:
-        status = "unknown"
-    fys = sorted({s["fiscal_year"] for s in stats if s.get("fiscal_year")})
-    span = f"FY{str(fys[0])[2:]}-{str(fys[-1])[2:]}" if fys else ""
-    parts = [f"LCA {span}: {lca_cert} certified ({rel} relevant titles" + (f", median ${max(meds) / 1000:.0f}K" if meds else "") + ")"]
-    if approvals:
-        parts.append(f"USCIS: {approvals} petitions approved")
-    if perm:
-        parts.append(f"PERM: {perm_cert} certified")
-    return status, "; ".join(parts)
 
 
 def run(ctx: AgentContext, state: dict) -> AgentResult:
@@ -85,43 +59,80 @@ def _run(ctx: AgentContext) -> AgentResult:
     if not files:
         msg = "no new government files" if known else f"awaiting files: download DOL/USCIS data into {INBOX}"
         return AgentResult(agent=NAME, status="success", summary=msg, metrics={"files_known": len(known), "awaiting_files": not known})
-    ingested, errors = 0, []
+    ingested, errors, done = 0, [], []
+    fys = ctx.cfg["sources"]["gov_inbox"].get("fiscal_years", [2024, 2025, 2026])
     for f in files:
         name = Path(f["path"]).name
+        base = {"path": f["path"], "kind": f["kind"] or "UNKNOWN", "fiscal_year": f["fiscal_year"]}
         if not f["kind"]:
-            ctx.call("kb.record_gov_file", path=f["path"], sha256=f["sha256"], kind="UNKNOWN", fiscal_year=None,
-                     rows=None, status="skipped", error="unrecognized file name (expect LCA_Disclosure_Data_FYxxxx, PERM_Disclosure_Data_FYxxxx, or USCIS hub export)")
+            ctx.call("kb.record_gov_file", sha256=f["sha256"], **base, rows=None, status="skipped", stage="detected",
+                     error="unrecognized file name (expect LCA_Disclosure_Data_FYxxxx_Qn, PERM_Disclosure_Data_FYxxxx_Qn, or a USCIS hub export)")
             continue
+        res = None
         try:
-            res = ctx.call("gov.convert_file", f["path"], f["kind"], f["fiscal_year"], f["sha256"])
-            ctx.call("kb.record_gov_file", path=f["path"], sha256=f["sha256"], kind=f["kind"], fiscal_year=f["fiscal_year"],
-                     rows=res["rows"], status="ingested", error=None)
+            ctx.call("kb.record_gov_file", sha256=f["sha256"], **base, status="processing", stage="converting", error=None)
+            res = ctx.call("gov.convert_file", f["path"], f["kind"], f["fiscal_year"], f["sha256"], fys)
+            counts = {"rows": res["rows"], "rows_accepted": res["rows_accepted"], "rejected": res["rejected"],
+                      "validation": res["validation"]}
+            ctx.call("kb.record_gov_file", sha256=f["sha256"], status="processing", stage="validating", **counts)
+            bad = gov.failed_checks(res["validation"])
+            if bad:  # staging -> quarantine; never published, never aggregated (D-10)
+                ctx.call("gov.quarantine_file", res["staged"], res["parquet"], f"validation failed: {', '.join(bad)}")
+                raise ValueError(f"validation failed: {', '.join(bad)}")
+            ctx.call("gov.publish_file", res["staged"], res["parquet"])
+            ctx.call("kb.record_gov_file", sha256=f["sha256"], status="processing", stage="validated")
             ingested += 1
+            done.append(f["sha256"])
         except Exception as exc:  # noqa: BLE001 - one bad file must not stop the others
             errors.append(f"{name}: {exc}"[:500])
-            ctx.call("kb.record_gov_file", path=f["path"], sha256=f["sha256"], kind=f["kind"], fiscal_year=f["fiscal_year"],
-                     rows=None, status="failed", error=str(exc)[:2000])
+            if res is not None and not str(exc).startswith("validation failed"):
+                ctx.call("gov.quarantine_file", res.get("staged"), res["parquet"], str(exc)[:500])
+            ctx.call("kb.record_gov_file", sha256=f["sha256"], status="failed", error=str(exc)[:2000])
     if not ingested:
         return AgentResult(agent=NAME, status="failed" if errors else "success", summary=f"0 files ingested, {len(errors)} failed", errors=errors)
-    fys = ctx.cfg["sources"]["gov_inbox"].get("fiscal_years", [2024, 2025, 2026])
-    directory = ctx.call("gov.rebuild_directory", fys)
-    targets = ctx.call("gov.sponsor_targets")
-    new_ids, created = [], 0
+    for h in done:
+        ctx.call("kb.record_gov_file", sha256=h, status="processing", stage="aggregating")
+    try:
+        directory = ctx.call("gov.rebuild_directory", fys)
+        targets = ctx.call("gov.sponsor_targets")
+    except Exception as exc:  # aggregation failed: mark the new files failed so they are retried
+        for h in done:
+            ctx.call("kb.record_gov_file", sha256=h, status="failed", error=f"aggregation: {exc}"[:2000])
+        raise
+    for h in done:
+        ctx.call("kb.record_gov_file", sha256=h, status="processing", stage="linking")
+    new_ids, created, pending_review, jobs_marked = [], 0, 0, 0
+    # Several government employer records can resolve to one company (FEIN aliases, user-approved merges).
+    # Collect them first, then reconcile once per company, so no record overwrites another (D-12).
+    per_company: dict[int, dict] = {}
     for g in targets:
-        status, summary = sponsor_status(g["stats"], max(fys))
         src = "lca" if any(s["program"] == "LCA" for s in g["stats"]) else "perm"
         res = ctx.call("kb.upsert_company", name=g["name"], source=src, fein=g["fein"], state=g["state"], alias=g.get("trade_name"),
                        fields={"hq_state": g["state"], "career_priority": g["priority"], "is_staffing_likely": g["staffing_likely"],
                                "staffing_reason": g["staffing_reason"]})
-        ctx.call("kb.update_company", res["company_id"], {
-            "sponsor_status": status, "sponsor_summary": summary[:500], "perm_history": g["perm_certified"] > 0,
-            "sponsor_link_confidence": res["confidence"]})
-        ctx.call("kb.write_sponsor_records", res["company_id"], g["stats"], g["evidence"])
+        pending_review += res["match"] == "new_pending_review"
+        pc = per_company.setdefault(res["company_id"], {"stats": [], "evidence": [], "perm": 0, "conf": 1.0})
+        pc["stats"] += g["stats"]
+        pc["evidence"] += g["evidence"]
+        pc["perm"] += g["perm_certified"]
+        pc["conf"] = min(pc["conf"], res["confidence"])
         if res["created"]:
             created += 1
             new_ids.append(res["company_id"])
+    for cid, pc in per_company.items():
+        stats, _report = combine_stats(pc["stats"])
+        status, summary = sponsor_status(stats, max(fys))
+        upd = ctx.call("kb.update_company", cid, {
+            "sponsor_status": status, "sponsor_summary": summary[:500], "perm_history": pc["perm"] > 0,
+            "sponsor_link_confidence": pc["conf"]})
+        jobs_marked += upd["jobs_marked"]
+        ctx.call("kb.write_sponsor_records", cid, stats, pc["evidence"])
+    for h in done:
+        ctx.call("kb.record_gov_file", sha256=h, status="ingested", stage="done")
     return AgentResult(
         agent=NAME, status="partial" if errors else "success",
-        summary=f"ingested {ingested} file(s); {len(targets)} sponsor employers with relevant titles ({created} new)",
+        summary=(f"ingested {ingested} file(s); {len(targets)} sponsor employers with relevant titles ({created} new, "
+                 f"{pending_review} name-only matches queued for review); {jobs_marked} open jobs marked for rescoring"),
         companies_discovered=created, new_company_ids=new_ids[:5000],
-        metrics={"files_ingested": ingested, "directory": directory, "targets": len(targets)}, errors=errors)
+        metrics={"files_ingested": ingested, "directory": directory, "targets": len(targets),
+                 "identity_pending_review": pending_review, "jobs_marked_for_rescoring": jobs_marked}, errors=errors)

@@ -45,7 +45,8 @@ def load_jobs(track: str | None = None) -> pd.DataFrame:
                j.sponsorship_status AS h1b_job, c.sponsor_status AS h1b_employer, c.perm_history AS perm,
                c.team_size, c.funding_stage, j.role_family, j.best_profile, j.match_score, j.posted_at,
                j.first_seen_at, j.apply_url, j.source, j.eligibility_blocker AS blocker, j.verification_status AS verified,
-               j.contact_email, a.status AS app_status
+               j.contact_email, a.status AS app_status, j.c2c_status AS c2c, j.availability, j.match_basis,
+               j.message_ref, j.dup_candidates
         FROM job j LEFT JOIN company c ON c.id = j.company_id LEFT JOIN application a ON a.job_id = j.id
         {where} ORDER BY j.score DESC NULLS LAST""", **({"track": track} if track else {}))
     for col in ("posted_at", "first_seen_at"):
@@ -53,7 +54,18 @@ def load_jobs(track: str | None = None) -> pd.DataFrame:
     df["comp"] = df.apply(_comp_label, axis=1)
     df["posted"] = df["posted_at"].fillna(df["first_seen_at"])
     df["date_basis"] = df["posted_at"].notna().map({True: "posted", False: "first seen"})
+    df["availability"] = df["availability"].fillna("unknown").map(lambda a: AVAILABILITY.get(a, a))
+    df["possible_dup"] = df["dup_candidates"].map(lambda v: "possible duplicate" if v not in (None, "", "[]") else "")
+    df["match_basis"] = df["match_basis"].map(lambda b: BASIS.get(b, "-") if isinstance(b, str) else "-")
+    df["c2c"] = df["c2c"].map(lambda v: C2C.get(v, "") if isinstance(v, str) else "")
     return df
+
+
+# Plain-language labels (D-05 availability, R-03 C2C, resume vs template)
+AVAILABILITY = {"open_confirmed": "open (confirmed)", "link_accessible": "link works (not confirmed open)",
+                "unknown": "unknown", "closed": "closed"}
+BASIS = {"resume": "your resume", "template": "profile template (no resume uploaded)"}
+C2C = {"confirmed": "C2C ✓", "conditional": "C2C conditional", "excluded": "no C2C", "unknown": "C2C unknown"}
 
 
 def _comp_label(r) -> str:
@@ -73,10 +85,13 @@ def filters(df: pd.DataFrame, key: str) -> pd.DataFrame:
     where = c3.multiselect("Workplace", ["remote", "hybrid", "onsite", "unknown"], key=f"{key}_wp")
     within = c4.selectbox("Posted / seen within", ["any", "24h", "48h", "7d", "30d"], index=0, key=f"{key}_age")
     show_blocked = c5.checkbox("Show ineligible (blocked)", value=False, key=f"{key}_blk")
-    c6, c7, c8 = st.columns([2, 2, 4])
+    c6, c7, c8, c9, c10 = st.columns([1, 1, 3, 2, 2])
     dfw = c6.checkbox("DFW only", key=f"{key}_dfw")
     us_only = c7.checkbox("Exclude non-US", value=True, key=f"{key}_us")
     fams = c8.multiselect("Role family", sorted(df["role_family"].dropna().unique()), key=f"{key}_fam")
+    strong = c9.checkbox("Strong skill match (60%+)", key=f"{key}_strong",
+                         help="Skill match of at least 0.60 against your resume (or the profile template if no resume is uploaded)")
+    c2c = c10.multiselect("C2C", list(C2C.values()), key=f"{key}_c2c") if (df["track"] == "contract").any() else []
     out = df
     if term:
         m = out["title"].str.contains(term, case=False, na=False) | out["company"].str.contains(term, case=False, na=False) \
@@ -97,6 +112,10 @@ def filters(df: pd.DataFrame, key: str) -> pd.DataFrame:
         out = out[out["is_us"] != 0]
     if fams:
         out = out[out["role_family"].isin(fams)]
+    if strong:
+        out = out[out["match_score"].fillna(0) >= 0.6]
+    if c2c:
+        out = out[out["c2c"].isin(c2c)]
     return out
 
 
@@ -104,8 +123,9 @@ def job_table(df: pd.DataFrame, key: str, track: str | None = None) -> None:
     view = filters(df, key)
     st.caption(f"{len(view)} of {len(df)} open opportunities · dates are UTC · 'first seen' means the posting date is unverified")
     cols = ["score", "title", "company", "comp", "location", "workplace", "arrangement" if track != "fulltime" else "h1b_job",
-            "h1b_employer" if track != "contract" else "duration", "posted", "date_basis", "best_profile", "source",
-            "verified", "app_status", "blocker", "apply_url"]
+            "c2c" if track != "fulltime" else "h1b_employer", "h1b_employer" if track != "contract" else "duration",
+            "posted", "date_basis", "match_score", "best_profile", "match_basis", "source", "verified", "availability",
+            "possible_dup", "app_status", "blocker", "apply_url"]
     if track is None:
         cols.insert(3, "track")
     cols = list(dict.fromkeys(cols))
@@ -116,7 +136,9 @@ def job_table(df: pd.DataFrame, key: str, track: str | None = None) -> None:
             "score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.0f"),
             "apply_url": st.column_config.LinkColumn("Apply", display_text="open ↗"),
             "posted": st.column_config.DatetimeColumn("Posted/seen", format="MMM D HH:mm"),
-            "h1b_job": "H-1B (job text)", "h1b_employer": "H-1B (employer history)", "best_profile": "Best resume",
+            "match_score": st.column_config.NumberColumn("Skill match", format="%.2f"),
+            "h1b_job": "H-1B (job text)", "h1b_employer": "H-1B (employer history)", "best_profile": "Best profile",
+            "match_basis": "Matched against", "c2c": "C2C", "availability": "Availability", "possible_dup": "Duplicate?",
         })
     sel = [int(view.iloc[i]["id"]) for i in event.selection.rows] if event and event.selection else []
     b1, b2, _ = st.columns([1, 1, 4])
@@ -151,19 +173,35 @@ def job_detail(job_id: int) -> None:
         st.subheader(f"{j.title} · {j.company_name}")
         st.markdown(f"**Why this score:** {j.score_explanation}")
         c1, c2, c3 = st.columns(3)
-        c1.markdown(f"**Track:** {j.track} · **Arrangement:** {j.arrangement}\n\n**Location:** {j.location or '-'} ({j.workplace})"
+        c2c = f" · **C2C:** {C2C.get(j.c2c_status, '-')}" if j.track == "contract" else ""
+        c1.markdown(f"**Track:** {j.track} · **Arrangement:** {j.arrangement}{c2c}\n\n**Location:** {j.location or '-'} ({j.workplace})"
                     f"\n\n**Comp:** {j.comp_text or 'not stated'} · **Duration:** {j.duration or '-'}")
         c2.markdown(f"**Job sponsorship status:** `{j.sponsorship_status}`\n\n**Flags:** {j.sponsorship_flags or '-'}"
-                    f"\n\n**Verification:** {j.verification_status} ({j.confidence}) {'; '.join(j.verification_notes or [])}")
-        c3.markdown(f"**Source:** {j.source} · [posting]({j.source_url or j.apply_url})\n\n**Contact:** {j.contact_name or ''} {j.contact_email or ''} {j.contact_phone or ''}"
+                    f"\n\n**Verification:** {j.verification_status} ({j.confidence}) {'; '.join(j.verification_notes or [])}"
+                    f"\n\n**Availability:** {AVAILABILITY.get(j.availability or 'unknown', j.availability)}"
+                    + (f" ({j.availability_note})" if j.availability_note else "")
+                    + (f" (checked {j.availability_checked_at:%Y-%m-%d %H:%M} UTC)" if j.availability_checked_at else ""))
+        link = (f"[Open email]({j.source_url})" if j.message_ref and j.source_url else
+                f"email `{j.message_ref}`" if j.message_ref else f"[posting]({j.source_url or j.apply_url})")
+        c3.markdown(f"**Source:** {j.source} · {link}\n\n**Contact:** {j.contact_name or ''} {j.contact_email or ''} {j.contact_phone or ''}"
                     f"\n\n**Posted:** {j.posted_at or 'unverified'} · **First seen:** {j.first_seen_at:%Y-%m-%d %H:%M} UTC")
+        if j.track == "contract":
+            cond = f" (condition: {j.c2c_condition})" if j.c2c_condition else ""
+            st.markdown(f"**C2C: {C2C.get(j.c2c_status, '-')}**{cond}. Evidence (exact text):" if j.c2c_evidence else
+                        f"**C2C: {C2C.get(j.c2c_status, '-')}**: the posting does not mention C2C; ask the recruiter.")
+            for e in j.c2c_evidence or []:
+                st.markdown(f"- “{e}”")
+        if j.dup_candidates:
+            st.warning("Possible duplicate of job " + ", ".join(f"#{i}" for i in j.dup_candidates) +
+                       ": it matches more than one distinct opening, so it is shown separately.")
         if j.sponsorship_evidence:
             st.markdown("**Sponsorship evidence (exact text):**")
             for e in j.sponsorship_evidence:
                 st.markdown(f"- `{e['rule']}`: “{e['text']}”")
         if matches:
-            st.markdown("**Resume match by profile:**")
-            st.dataframe(pd.DataFrame([{"profile": m.profile, "score": round(m.total, 2), "matched": ", ".join(m.matched_skills),
+            st.markdown("**Skill match by profile** (\"your resume\" = skills extracted from your uploaded resume; "
+                        "\"profile template\" = the default skill list, used until you upload a resume for that profile):")
+            st.dataframe(pd.DataFrame([{"profile": m.profile, "matched against": BASIS.get(m.basis or "", "-"), "score": round(m.total, 2), "matched": ", ".join(m.matched_skills),
                                         "missing": ", ".join(m.missing_skills)} for m in matches]), hide_index=True, width="stretch")
         with st.expander("Job description"):
             st.text((j.description_text or "")[:12000])

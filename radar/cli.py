@@ -4,6 +4,11 @@
   status                    knowledge-base counts and last workflow
   import-text FILE          copy a requirement/alert email (.eml/.txt) into the inbox
   graph                     print the workflow as Mermaid
+  email-auth gmail|outlook  authorize read-only mailbox access (opens a browser / prints a device code)
+  email-status              connector status for Gmail and Outlook (no network)
+  email-forget gmail|outlook  delete the stored token for a mailbox
+  email-labels gmail|outlook [--set "Jobs"]  list labels/folders, or choose which ones the radar may read
+  email-preview gmail|outlook [--limit 50]   dry run: what would be imported (saves nothing)
 """
 
 from __future__ import annotations
@@ -50,6 +55,89 @@ def cmd_import(args) -> None:
     print(f"copied to {dst}; the contract discovery agent picks it up on its next run")
 
 
+def cmd_email_auth(args) -> None:
+    from radar.tools import mail
+
+    out = mail.authorize_gmail() if args.provider == "gmail" else mail.authorize_outlook()
+    print(f"{out['provider']}: authorized, scope = {out['scope']} (read-only). Token stored in {mail.token_path(args.provider)}")
+
+
+def cmd_email_status(args) -> None:
+    from radar.tools import mail
+
+    for p in mail.PROVIDERS:
+        st = mail.mail_status(None, p)
+        print(f"  {p:8} {st['state']:24} {st['detail']}")
+
+
+def cmd_email_forget(args) -> None:
+    from radar.tools import mail
+
+    print("deleted" if mail.revoke_local(args.provider) else "no stored token",
+          "- also remove the app's access in your Google / Microsoft account security settings")
+
+
+def _mail_ctx():
+    import radar.tools  # noqa: F401
+    from radar.runtime import AgentContext
+
+    return AgentContext(agent="cli", allowed_tools=["mail.*"])
+
+
+def cmd_email_labels(args) -> None:
+    """List labels/folders, or save the selection (--set "Jobs, Recruiters")."""
+    from radar.config import save_override
+
+    if args.set is not None:
+        names = [x.strip() for x in args.set.split(",") if x.strip()]
+        key = "labels" if args.provider == "gmail" else "folders"
+        save_override({"sources": {args.provider: {key: names}}})
+        print(f"{args.provider}: will read only {key} {names}. Next: python -m radar.cli email-preview {args.provider}")
+        return
+    names = _mail_ctx().call("mail.list_labels", args.provider)
+    print(f"{args.provider} {'labels' if args.provider == 'gmail' else 'folders'}:")
+    for n in names:
+        print("  ", n)
+    print(f'\nselect with: python -m radar.cli email-labels {args.provider} --set "Name1, Name2"')
+
+
+def cmd_email_preview(args) -> None:
+    """Dry run of the initial sync: reads up to --limit messages of the selected labels/folders and shows what
+    would be imported. Writes nothing (no jobs, no sync state). Subjects of non-job mail are not printed."""
+    from datetime import timedelta
+
+    from radar.models import utcnow
+    from radar.tools.email_parse import parse_message, relevance
+    from radar.tools.text import parse_requirement
+
+    ctx = _mail_ctx()
+    st = ctx.call("mail.status", args.provider)
+    if st["state"] != "ready":
+        print(f"{args.provider}: {st['detail']}")
+        return
+    sc = ctx.cfg["sources"][args.provider]
+    since = utcnow() - timedelta(days=int(sc.get("initial_lookback_days", 7)))
+    listing = ctx.call("mail.list_ids", args.provider, since.isoformat(), 5000)
+    ids = [i["id"] for i in listing["items"]][:args.limit]
+    print(f"{len(listing['items'])} messages in the selected scope since {since:%Y-%m-%d}; previewing the newest {len(ids)}")
+    skipped: dict[str, int] = {}
+    n_jobs = 0
+    for mid in ids:
+        m = ctx.call("mail.get_message", args.provider, mid)
+        ok, why = relevance(m["subject"], m.get("sender"), m.get("text") or "", m.get("html") or "")
+        if not ok:
+            skipped[why] = skipped.get(why, 0) + 1
+            continue
+        for p in parse_message(subject=m["subject"], sender=m.get("sender"), date=m.get("date"), text=m.get("text") or "",
+                               html=m.get("html") or "", ref=m["ref"]):
+            n_jobs += 1
+            req = parse_requirement(p["description"])
+            print(f"  + {p['title'][:70]:70} | {(p.get('company') or '?')[:25]:25} | {req.arrangement:20} "
+                  f"C2C {req.c2c_status or '-'}")
+    print(f"\nwould import {n_jobs} postings; skipped as not job-related: {skipped or 'none'}")
+    print("Nothing was saved. When it looks right, the email agent imports on its next cycle.")
+
+
 def cmd_graph(args) -> None:
     from radar.graph import build_cycle_graph
 
@@ -65,8 +153,20 @@ def main(argv=None) -> None:
     i = sub.add_parser("import-text")
     i.add_argument("file")
     sub.add_parser("graph")
+    for name in ("email-auth", "email-forget"):
+        e = sub.add_parser(name)
+        e.add_argument("provider", choices=["gmail", "outlook"])
+    sub.add_parser("email-status")
+    lb = sub.add_parser("email-labels")
+    lb.add_argument("provider", choices=["gmail", "outlook"])
+    lb.add_argument("--set", default=None, help='comma-separated names to read, e.g. "Jobs, Recruiters"')
+    pv = sub.add_parser("email-preview")
+    pv.add_argument("provider", choices=["gmail", "outlook"])
+    pv.add_argument("--limit", type=int, default=50)
     args = p.parse_args(argv)
-    {"run-once": cmd_run_once, "status": cmd_status, "import-text": cmd_import, "graph": cmd_graph}[args.cmd](args)
+    {"run-once": cmd_run_once, "status": cmd_status, "import-text": cmd_import, "graph": cmd_graph,
+     "email-auth": cmd_email_auth, "email-status": cmd_email_status, "email-forget": cmd_email_forget,
+     "email-labels": cmd_email_labels, "email-preview": cmd_email_preview}[args.cmd](args)
 
 
 if __name__ == "__main__":
