@@ -9,10 +9,14 @@ Rules, per location part (split on | ; / " or "):
   * "City, XX" uses XX to pick among same-named cities (Berlin, DE vs a US Berlin);
   * a bare city resolves to a country only if that country's city clearly dominates by population
     (Paris -> France); otherwise it is ambiguous (Cambridge, Vancouver) and stays unknown;
-  * region words (EU, EMEA, LATAM, APAC, EEA, CET...) are non-US; AMER / Americas / North America
-    and US time zones are US; worldwide / global / anywhere is "global" (unknown, not blocked).
-Overall: any US part -> True; otherwise any resolved non-US part and no global/ambiguous part -> False;
-otherwise None.
+  * region words (EU, EMEA, LATAM, APAC, EEA) are non-US; AMER / Americas / North America are US;
+    worldwide / global / anywhere is "global" (unknown, not blocked);
+  * working hours and time zones ("US hours", "EST", "CET +/- 2h", "AMER time zones") say when someone
+    works, not where they may be employed: they are removed before resolution (D-08);
+  * explicit exclusions ("US excluded", "outside the US") and restrictions ("Canada only", "must be
+    based in India") override incidental US references.
+Overall: exclusion/non-US restriction -> False; US restriction or any US part -> True; otherwise any
+resolved non-US part and no global/ambiguous part -> False; otherwise None.
 """
 
 from __future__ import annotations
@@ -40,11 +44,39 @@ CA_PROVINCES = {"ON": "ontario", "QC": "quebec", "BC": "british columbia", "AB":
 US_REGION = ["united states of america", "united states", "usa", "u.s.a.", "u.s.a", "u.s.", "us", "america", "americas",
              "amer", "north america", "stateside", "nationwide", "us-based", "us based", "nyc", "sf bay", "bay area", "silicon valley",
              "dfw", "socal", "norcal", "pnw"]
-US_TZ = ["est", "edt", "cst", "cdt", "mst", "mdt", "pst", "pdt", "et", "ct", "pt", "mt", "eastern time", "central time",
-         "pacific time", "mountain time", "us eastern", "us central", "us pacific", "u.s. eastern", "u.s. central", "u.s. pacific"]
 NON_US_REGION = ["eu", "europe", "european union", "eea", "emea", "apac", "asia", "latam", "latin america", "south america",
-                 "africa", "oceania", "mena", "middle east", "dach", "nordics", "benelux", "uk", "cet", "cest", "gmt", "bst",
-                 "ist", "aest", "sgt", "jst", "eet", "wet", "anz"]
+                 "africa", "oceania", "mena", "middle east", "dach", "nordics", "benelux", "uk", "anz"]
+
+# Working hours / time zones say WHEN someone works, not WHERE they may be employed (D-08). These phrases are
+# removed before any place is resolved, so "India (Remote, US hours)" is India and "Remote (EST hours)" is unknown.
+_TZW = (r"(?:u\.?s\.?a?|american?|americas|amer|emea|apac|latam|european?|eu|uk|north|south|east|west|eastern|central|"
+        r"pacific|mountain|atlantic|est|edt|cst|cdt|pst|pdt|mst|mdt|et|ct|pt|mt|cet|cest|gmt|bst|ist|utc|aest|sgt|jst|eet|wet)")
+HOURS_PHRASE = re.compile(
+    rf"(?<![\w.]){_TZW}(?:\s*(?:[/,&+-]|\bor\b|\band\b)?\s*{_TZW})*\.?\s*(?:[+±-]\s*\d+(?::\d\d)?\s*h?\s*)?"
+    r"(?:business\s+|working\s+|office\s+|core\s+|work\s+)?(?:hours?|time\s*zones?|timezones?|tz|time|overlap)\b", re.I)
+TZ_ABBR = re.compile(r"(?<![\w.])(?:est|edt|cst|cdt|pst|pdt|mst|mdt|cet|cest|gmt|bst|aest|sgt|jst|eet|wet|utc)\b"
+                     r"(?:\s*(?:[+±-]|\+/-)\s*\d+(?::\d\d)?\s*h?)?", re.I)
+_USW = r"(?:the\s+)?(?:u\.?s\.?a?\.?|united\s+states(?:\s+of\s+america)?|america)"
+# Explicit exclusion of the US overrides any incidental US mention
+US_EXCLUDED = re.compile(
+    rf"(?<![\w.]){_USW}\s*(?:-\s*)?(?:is\s+|are\s+)?(?:excluded|not\s+(?:eligible|included|available|supported|allowed)|ineligible)|"
+    rf"\b(?:excluding|except(?:\s+for)?|exclude[sd]?|not\s+(?:open\s+to\s+|available\s+(?:in|to)\s+)?(?:candidates\s+)?(?:in|from)|"
+    rf"outside(?:\s+of)?|non[- ]?)\s*{_USW}(?![\w])(?!\s*(?:citizens?|visa|sponsor))", re.I)
+# "Canada only", "only in India", "must be based in Canada"
+ONLY = re.compile(r"\b([a-z][a-z .]{1,40}?)\s*(?:-\s*)?(?:residents?\s+)?only\b|"
+                  r"\bonly\s+(?:in|from|within|candidates\s+(?:in|from))\s+([a-z][a-z .]{1,40})|"
+                  r"\bmust\s+(?:be\s+)?(?:based|located|reside|residing|live|living)\s+in\s+([a-z][a-z .]{1,40})", re.I)
+
+
+def _restriction_country(phrase: str) -> str | None:
+    """Country named in a restriction phrase: 'US' for US words, an ISO2 code, else None."""
+    low = _fold(phrase).strip(" .")
+    if re.search(rf"(?<![\w.]){_USW}(?![\w])", low) or re.search(r"(?<![a-z])us(?![a-z])", low):
+        return "US"
+    countries, _, _ = _gaz()
+    hits = [code for name, code in countries.items() if (len(name) >= 4 or name in COUNTRY_ALIASES)
+            and re.search(rf"(?<![a-z]){re.escape(name)}(?![a-z])", low)]
+    return hits[-1] if hits else None
 GLOBAL = ["worldwide", "world", "global", "globally", "anywhere", "any timezone", "any time zone", "international"]
 COUNTRY_ALIASES = {"uk": "GB", "u.k.": "GB", "england": "GB", "scotland": "GB", "wales": "GB", "great britain": "GB",
                    "britain": "GB", "northern ireland": "GB", "uae": "AE", "emirates": "AE", "korea": "KR", "south korea": "KR",
@@ -94,6 +126,9 @@ class GeoResult:
     countries: set = field(default_factory=set)  # resolved ISO2 codes, "US" included
     ambiguous: list = field(default_factory=list)  # place names we could not pin to one country
     is_global: bool = False
+    us_excluded: bool = False  # "US excluded", "outside the US", "non-US"
+    restricted_to: set = field(default_factory=set)  # "Canada only" -> {"CA"}
+    hours_requirement: bool = False  # a working-hours / time-zone phrase was present (not eligibility)
 
 
 def _phrase(text: str, words: list[str]) -> bool:
@@ -147,6 +182,18 @@ def resolve(location: str | None) -> GeoResult:
     if not location or not location.strip():
         return res
     text = re.sub(r"https?://\S+", " ", location)
+    # 1. explicit exclusions and "X only" restrictions decide before anything else
+    if US_EXCLUDED.search(text):
+        res.us_excluded = True
+        text = US_EXCLUDED.sub(" ", text)
+    for m in ONLY.finditer(text):
+        cc = _restriction_country(next(g for g in m.groups() if g))
+        if cc:
+            res.restricted_to.add(cc)
+    # 2. working hours / time zones are not eligibility
+    stripped = TZ_ABBR.sub(" ", HOURS_PHRASE.sub(" ", text))
+    res.hours_requirement = stripped != text
+    text = stripped
     countries, _, iso2 = _gaz()
     parts = [p for p in re.split(r"\s*\|\s*|;|\s+/\s+|\s+or\s+|\n", text) if p.strip()]
     us = non_us = False
@@ -154,8 +201,6 @@ def resolve(location: str | None) -> GeoResult:
         low = _fold(part)
         found: set[str] = set()
         if _phrase(low, US_REGION) or re.search(r"\bu\.s\.", low) or re.search(r"(?<![a-z])us(?![a-z])", low):
-            found.add("US")
-        if re.search(r"\b(remote|time|tz|overlap|hours)\b", low) and _phrase(low, US_TZ):
             found.add("US")
         # country, state and province names are blanked after matching so their words are not re-read as
         # cities ("Czech Republic" -> Republic, MO; "Ontario, Canada" -> Ontario, CA)
@@ -182,7 +227,7 @@ def resolve(location: str | None) -> GeoResult:
                 found.add(c)
             elif c == "US":
                 found.add("US")
-        if _phrase(low, NON_US_REGION) or re.search(r"\b(utc|gmt)\s*\+\s*\d", low):
+        if _phrase(low, NON_US_REGION):
             found.add("XX")  # some non-US region
         if _phrase(low, GLOBAL):
             res.is_global = True
@@ -215,7 +260,12 @@ def resolve(location: str | None) -> GeoResult:
             us = True
         elif found:
             non_us = True
-    if us:
+    if res.us_excluded or (res.restricted_to and "US" not in res.restricted_to):
+        res.is_us = False  # explicit restriction/exclusion overrides incidental US references
+        res.countries.discard("US")
+    elif res.restricted_to:
+        res.is_us = True
+    elif us:
         res.is_us = True
     elif non_us and not res.is_global and not res.ambiguous:
         res.is_us = False

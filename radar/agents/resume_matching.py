@@ -6,11 +6,11 @@ with skills actually found in the resume (never invented). Optional LLM semantic
 
 from __future__ import annotations
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
-from radar.config import config_hash
 from radar.db import session_scope
 from radar.models import Job, JobMatch, Resume, utcnow
+from radar.rescoring import needs_match_clause
 from radar.runtime import AgentContext, AgentResult, tool
 from radar.tools.scoring import match_profile
 
@@ -33,12 +33,10 @@ def effective_profiles(cfg: dict) -> dict:
 @tool("match.score_pending", category="match", description="Match jobs needing scoring against all profiles")
 def score_pending(ctx) -> dict:
     profiles = effective_profiles(ctx.cfg)
-    h = config_hash(ctx.cfg, "ranking", "tracks", "search", "profiles")
     n = 0
     with session_scope() as s:
         # new/changed jobs, plus everything scored under an older configuration (profiles/weights changed)
-        jobs = list(s.scalars(select(Job).where(Job.status == "open", or_(
-            Job.needs_scoring.is_(True), Job.scored_config.is_(None), Job.scored_config != h))))
+        jobs = list(s.scalars(select(Job).where(Job.status == "open", needs_match_clause(ctx.cfg))))
         for job in jobs:
             jd = {"skills": job.skills, "role_family": job.role_family, "role_relevance": job.role_relevance}
             results = [match_profile(jd, k, p, ctx.cfg) for k, p in profiles.items()]

@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
-from radar.config import config_hash
 from radar.db import session_scope
-from datetime import timedelta
-
 from radar.models import Company, Job, JobMatch, JobScore, utcnow
+from radar.rescoring import needs_rescore_clause, scoring_config_hash
 from radar.runtime import AgentContext, AgentResult, tool
 from radar.tools.scoring import score_job
 
@@ -30,18 +28,10 @@ def job_dict(j: Job) -> dict:
                                         "sponsorship_flags", "role_family", "role_relevance")}
 
 
-def needs_rescore_clause(cfg: dict):
-    """New/changed jobs, jobs scored under another config, and jobs whose freshness has decayed since scoring."""
-    h = config_hash(cfg, "ranking", "tracks", "search", "profiles")
-    hours = float(cfg["ranking"].get("rescore_every_hours", 6))
-    return or_(Job.needs_scoring.is_(True), Job.scored_config.is_(None), Job.scored_config != h,
-               Job.scored_at.is_(None), Job.scored_at < utcnow() - timedelta(hours=hours))
-
-
 @tool("rank.score_pending", category="rank", description="Score jobs needing (re)scoring")
 def score_pending(ctx, rescore_all: bool = False) -> dict:
     cfg = ctx.cfg
-    h = config_hash(cfg, "ranking", "tracks", "search", "profiles")
+    h = scoring_config_hash(cfg)
     n = blocked = high = 0
     with session_scope() as s:
         q = select(Job).where(Job.status == "open")

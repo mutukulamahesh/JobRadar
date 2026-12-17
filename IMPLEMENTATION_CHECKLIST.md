@@ -85,6 +85,16 @@ Work happens on the `dev` branch only. Each item is closed only when its accepta
 | D-06 | Failed sources | Backoff also applies to sources that never succeeded; per-source circuit breaker (open → half-open → closed) with retry limits; failed government imports can be retried (UI button + automatic retry limit). | 🟡 backend + tests done; Retry button UI pending |
 | D-07 | Dependencies | SOCKS proxy support (`httpx[socks]`) documented; repeatable `requirements.lock`. | ✅ README Proxies section; `requirements.lock` |
 
+### P0: Defects from PR #1 review (2026-12-16)
+
+| ID | Defect | Acceptance criteria | Status |
+|---|---|---|---|
+| D-08 | Location false positives | Work-hours / time-zone phrases ("US hours", "EST") never establish US eligibility. Explicit country restrictions and exclusions ("Canada only", "US excluded") override incidental US mentions. "Remote (EST hours)" stays unknown. Regression tests cover every reported string. | ✅ time-zone/hours phrases stripped; exclusions + "X only" restrictions; 17 new cases in `tests/test_location.py`, 6 eval rows |
+| D-09 | Freshness rescoring not wired end to end | One rescoring predicate is shared by workflow routing, verification and ranking. End-to-end workflow test: an unchanged job scored longer ago than the interval is rescored automatically. | ✅ `radar/rescoring.py` shared by verification (routing) + matching + ranking; `test_workflow.py::test_unchanged_job_is_rescored_after_interval` |
+| D-10 | Failed validation still aggregated | Convert to staging → validate → quarantine → publish only validated files → aggregate only approved imports. Accepted and rejected counts match the rows used. Integration test with one valid and one invalid file. | ✅ staging → validate → publish or quarantine; rejected rows quarantined; `test_failed_validation_file_never_reaches_directory` |
+| D-11 | H-1B1 counted as H-1B | Explicit normalized visa-class matching. Tests for H-1B, H-1B1, E-3 and missing or unknown classes. | ✅ exact normalized `H1B`; VISA_CLASS required; `test_visa_class_exact_matching` |
+| D-12 | Merge loses sponsorship history | Transactional merge keeps non-overlapping stats, reconciles overlaps without double counting, keeps case-level evidence, and writes an audit record. Name + state alone is not conclusive identity: the link is flagged for review. | ✅ `tools/sponsorship.combine_stats`, transactional merge + `company_merge_log`; name+state only links gov↔gov records; 6 tests |
+
 ### P0: Government data and resumes
 | ID | Item | Acceptance criteria | Status |
 |---|---|---|---|

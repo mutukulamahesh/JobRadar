@@ -14,7 +14,7 @@ from radar.tools.text import parse_location
 LOCATIONS = [
     ("Taipei", False),  # job 95 (ashby): was None
     ("Utrecht, Hybrid (NL)", False),  # job 16: was None
-    ("REMOTE (AMER or EMEA time zones)", True),  # job 2: AMER includes the US; was False
+    ("REMOTE (AMER or EMEA time zones)", None),  # job 2: was False (blocked); time zones are not eligibility (D-08)
     ("REMOTE (EEA)", False),  # job 46: was None
     ("SF, ONSITE", True),  # job 8: was None
     ("Bielefeld", False),
@@ -22,7 +22,7 @@ LOCATIONS = [
     ("Toulouse, France", False),
     ("Munich, Germany", False),
     ("Hybrid (London, UK)", False),
-    ("Remote (U.S. Eastern/Central Time)", True),
+    ("Remote (U.S. Eastern/Central Time)", None),  # working hours only (D-08)
     ("Chicago IL or Remote (US, Brazil or EU)", True),
     ("REMOTE (US, Budapest)", True),
     ("REMOTE (worldwide)", None),  # worldwide remote: unknown, not blocked and not confirmed US
@@ -39,6 +39,24 @@ LOCATIONS = [
     ("Plano, TX", True),
     ("Lehi, UT", True),
     ("Toronto, ON, Canada", False),
+    # D-08 (PR #1 review): working hours / time zones are not eligibility; restrictions and exclusions win
+    ("India (Remote, US hours)", False),
+    ("Canada only - remote EST", False),
+    ("Remote, US excluded", False),
+    ("Remote Canada (US Eastern hours)", False),
+    ("Bengaluru, India - Remote EST", False),
+    ("Remote (EST hours)", None),
+    ("Remote (CET / UTC+1)", None),
+    ("Remote, US time zones", None),
+    ("Remote - outside the US", False),
+    ("Remote (non-US)", False),
+    ("Remote (US only)", True),
+    ("US only, EST hours", True),
+    ("Remote, must be based in Canada", False),
+    ("Dallas, TX (CST)", True),
+    ("Remote (US, Canada)", True),
+    ("Full-time only, Remote", None),
+    ("No visa sponsorship, US citizens", True),
 ]
 
 
@@ -66,7 +84,7 @@ HN_HEADERS = [
      "every month through web crawling. Hundreds of customers use our data products",
      "MixRank", "100% Remote (Global)", None),  # job 32: paragraph was stored as location
     ("GovStar | https://govstar.us | Remote (U.S. Eastern/Central Time) | Security Engineer + Data Engineer | U.S. Citizens",
-     "GovStar", "Remote (U.S. Eastern/Central Time)", True),  # job 41: URL was stored in location
+     "GovStar", "Remote (U.S. Eastern/Central Time)", None),  # job 41: URL was stored in location
     ("Curiosity ( https://curiosity.ai ) | Forward Deployed Engineer, DevOps Architect | Toulouse, France | ONSITE | "
      "Full-time (CDI) | Visa support", "Curiosity", "Toulouse, France", False),  # job 37: location was 'ONSITE'
     ("Proxima Fusion | Senior Software Engineer (Dev Platform) | Munich, Germany | ONSITE | Full-time",

@@ -73,6 +73,19 @@ class MergeCandidate(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
 
 
+class CompanyMergeLog(Base):
+    """Audit trail of human identity decisions (merge / keep separate) and what moved (D-12)."""
+    __tablename__ = "company_merge_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    decision: Mapped[str] = mapped_column(String(20))  # merge | separate
+    keep_id: Mapped[int] = mapped_column(Integer)
+    drop_id: Mapped[int | None] = mapped_column(Integer)
+    keep_name: Mapped[str] = mapped_column(String(300))
+    drop_name: Mapped[str | None] = mapped_column(String(300))
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    decided_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class SponsorStat(Base):
     __tablename__ = "sponsor_stat"
     __table_args__ = (UniqueConstraint("company_id", "program", "fiscal_year", name="uq_sponsor_stat"),)
@@ -92,7 +105,7 @@ class SponsorStat(Base):
     worksite_states: Mapped[int | None] = mapped_column(Integer)
     h1b_dependent_share: Mapped[float | None] = mapped_column(Float)
     latest_decision_date: Mapped[str | None] = mapped_column(String(20))
-    source_file: Mapped[str] = mapped_column(String(300))
+    source_file: Mapped[str] = mapped_column(String(300))  # "gov:<employer key>;..." (see tools/sponsorship.py)
     ingested_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

@@ -26,8 +26,8 @@ def clean_gov():
     yield gov.INBOX
 
 
-def make_lca_xlsx(path):
-    rows = [
+def make_lca_xlsx(path, rows=None):
+    rows = rows or [
         # case, status, visa, title, soc, employer, dba, state, fein, city, wstate, wage, unit, decision, dependent
         ("I-200-26001-000001", "Certified", "H-1B", "Senior SDET", "15-1253", "Acme Analytics, Inc.", "", "TX", "12-3456789",
          "Plano", "TX", "145000", "Year", "2026-01-15", "N"),

@@ -6,11 +6,11 @@ import hashlib
 import re
 from datetime import timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 
-from radar.config import config_hash
 from radar.db import session_scope
 from radar.models import CareerBoard, Job, utcnow
+from radar.rescoring import needs_rescore_clause
 from radar.runtime import AgentContext, AgentResult, tool
 from radar.tools.scoring import dedup_key
 
@@ -91,9 +91,8 @@ def process(ctx, changed_ids: list[int]) -> dict:
                 m.is_primary = i == 0
                 if not m.is_primary and was:
                     counts["duplicates"] += 1
-        h = config_hash(cfg, "ranking", "tracks", "search", "profiles")
-        counts["to_score"] = s.scalar(select(func.count(Job.id)).where(Job.status == "open", or_(
-            Job.needs_scoring.is_(True), Job.scored_config.is_(None), Job.scored_config != h))) or 0
+        # same predicate the ranking agent uses, so routing never skips jobs ranking would rescore (D-09)
+        counts["to_score"] = s.scalar(select(func.count(Job.id)).where(Job.status == "open", needs_rescore_clause(cfg))) or 0
     return counts
 
 

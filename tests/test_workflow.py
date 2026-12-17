@@ -203,6 +203,30 @@ def test_stored_jobs_are_rederived_after_parser_or_config_change(stubs):
     assert "re-derived" not in next(sm for a, _, sm in res["results"] if a == "data_verification")
 
 
+def test_unchanged_job_is_rescored_after_interval(stubs):
+    """D-09: freshness decays, so a job nobody touched must still be rescored once the interval passes,
+    through the real workflow (verification -> routing -> matching -> ranking)."""
+    run_cycle(trigger="manual")
+    with session_scope() as s:
+        sdet = s.query(Job).filter(Job.external_id == "gh-1").one()
+        assert sdet.needs_scoring is False
+        old = utcnow() - timedelta(hours=8)  # default rescore_every_hours = 6
+        sdet.scored_at, sdet.score = old, 1.0  # stale score that a rescore must replace
+        jid = sdet.id
+        # everything else was scored just now
+    res = run_cycle(trigger="schedule")  # sources not due: no discovery, no content changes
+    st = statuses(res)
+    assert st.get("opportunity_ranking") == "success", st
+    with session_scope() as s:
+        ver = s.query(AgentRun).filter_by(workflow_run_id=res["workflow_run_id"], agent="data_verification").one()
+        assert (ver.output_summary or {}).get("metrics", {}).get("to_score", 0) >= 1
+        sdet = s.get(Job, jid)
+        assert sdet.scored_at > old + timedelta(hours=7) and sdet.score != 1.0
+    # and nothing is due right after: routing skips matching/ranking
+    res = run_cycle(trigger="schedule")
+    assert "opportunity_ranking" not in statuses(res)
+
+
 def test_outreach_requires_human_approval(stubs):
     from radar.outreach import resume_outreach, start_outreach
 
