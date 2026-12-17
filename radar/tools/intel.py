@@ -37,6 +37,7 @@ def build_job_fields(*, cfg: dict, source: str, external_id: str, title: str, co
         "role_relevance": role.relevance,
         "track": req.track,
         "arrangement": req.arrangement,
+        "c2c_status": req.c2c_status,
         "employment_type_raw": (employment_type or None) and employment_type[:100],
         "location": (location or None) and location[:400],
         "workplace": workplace,
@@ -74,8 +75,8 @@ def build_job_fields_tool(ctx, **kwargs) -> dict:
 # Bump when parsing/classification logic changes. Together with a hash of the classification config
 # (roles, excludes, skills, local cities) it decides when stored jobs must be re-derived, because an
 # unchanged posting is never re-fetched and would otherwise keep the old, worse parse forever.
-PARSER_VERSION = 4  # 4: gazetteer location resolution + HN header fixes (D-01)
-DERIVED = ("title", "role_family", "role_relevance", "track", "arrangement", "location", "workplace", "is_us", "is_dfw",
+PARSER_VERSION = 5  # 4: gazetteer location resolution + HN header fixes (D-01); 5: c2c_status, 1099 context (R-03)
+DERIVED = ("title", "role_family", "role_relevance", "track", "arrangement", "c2c_status", "location", "workplace", "is_us", "is_dfw",
            "salary_min", "salary_max", "rate_min", "rate_max", "comp_text", "duration", "duration_months", "skills",
            "contact_name", "contact_email", "contact_phone", "sponsorship_status", "sponsorship_flags", "sponsorship_evidence")
 

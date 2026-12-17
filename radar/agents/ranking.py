@@ -23,7 +23,7 @@ def company_dict(c: Company | None) -> dict | None:
 
 
 def job_dict(j: Job) -> dict:
-    return {k: getattr(j, k) for k in ("track", "arrangement", "workplace", "is_us", "is_dfw", "salary_min", "salary_max",
+    return {k: getattr(j, k) for k in ("track", "arrangement", "c2c_status", "workplace", "is_us", "is_dfw", "salary_min", "salary_max",
                                         "rate_min", "rate_max", "posted_at", "first_seen_at", "sponsorship_status",
                                         "sponsorship_flags", "role_family", "role_relevance")}
 

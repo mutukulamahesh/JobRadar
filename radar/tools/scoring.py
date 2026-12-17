@@ -155,13 +155,27 @@ def arrangement_score(job: dict, cfg: dict) -> tuple[float, str]:
     arr = job.get("arrangement") or "unknown"
     s = float(scores.get(arr, 0.5))
     note = arr.replace("_", " ")
-    if (job.get("sponsorship_flags") or {}).get("no_c2c") and arr != "c2c":
+    c2c = job.get("c2c_status")
+    if c2c == "excluded" or ((job.get("sponsorship_flags") or {}).get("no_c2c") and arr != "c2c"):
         s = min(s, 0.3)
         note += " (no C2C)"
+    elif c2c == "unconfirmed":
+        note += " (C2C not stated: ask the recruiter)"
+    elif c2c == "confirmed" and arr != "c2c":
+        note += " (C2C accepted)"
     return s, note
 
 
-def eligibility_blocker(job: dict) -> str | None:
+def contract_blocker(job: dict, cfg: dict | None) -> str | None:
+    """Personal 1099 does not fit an existing employer arrangement (R-03): 1099-only posts are blocked unless
+    tracks.contract.allow_1099 is true. A post that also offers C2C is classified C2C and never lands here."""
+    if job.get("track") != "contract" or job.get("arrangement") != "1099":
+        return None
+    allow = bool(((cfg or {}).get("tracks", {}).get("contract", {}) or {}).get("allow_1099", False))
+    return None if allow else "1099 only (personal 1099 not allowed; see Settings)"
+
+
+def eligibility_blocker(job: dict, cfg: dict | None = None) -> str | None:
     f = job.get("sponsorship_flags") or {}
     if job.get("is_us") is False:
         return "location outside the US"
@@ -173,7 +187,7 @@ def eligibility_blocker(job: dict) -> str | None:
         return "no H-1B candidates"
     if job.get("track") == "fulltime" and job.get("sponsorship_status") == "explicit_no":
         return "no visa sponsorship"
-    return None
+    return contract_blocker(job, cfg)
 
 
 def score_job(job: dict, company: dict | None, cfg: dict, match: dict | None) -> dict:
@@ -198,7 +212,7 @@ def score_job(job: dict, company: dict | None, cfg: dict, match: dict | None) ->
     rel = job.get("role_relevance")
     factor = 0.5 + 0.5 * min(1.0, rel) if rel is not None else 1.0
     total *= factor
-    blocker = eligibility_blocker(job)
+    blocker = eligibility_blocker(job, cfg)
     if blocker:
         total = min(total, 20.0)
     parts = [f"{k.replace('_', ' ')} {v:.2f} ({why})" for k, (v, why) in sorted(comps.items(), key=lambda kv: -weights.get(kv[0], 0)) if weights.get(k)]

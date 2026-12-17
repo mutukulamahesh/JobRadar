@@ -402,7 +402,8 @@ P_NO_C2C = re.compile(r"\b(?:no|not)\s+(?:c2c|corp[- ]?to[- ]?corp|third[- ]part
 P_C2C = re.compile(r"\b(?:c2c|corp[- ]?to[- ]?corp|corp\s*2\s*corp)\b", re.I)
 P_C2H = re.compile(r"\b(?:c2h|contract[- ]to[- ]hire|contract[- ]to[- ]perm(?:anent)?|temp[- ]to[- ]perm)\b", re.I)
 P_W2 = re.compile(r"\bw-?2\b", re.I)
-P_1099 = re.compile(r"\b1099\b")
+# "1099" as an arrangement, not a number ("Job ID 1099", "$1099", "1099-2")
+P_1099 = re.compile(r"(?<![$#\d.,/-])(?<!id )(?<!id: )(?<!no\. )\b1099\b(?![\d,.]\d|-\d|\s*(?:sq|ft|units?)\b)", re.I)
 P_CONTRACT = re.compile(r"\b(?:contract(?:or|ual)?|consult(?:ant|ing) (?:role|position|engagement)|freelance|temporary|temp role|hourly)\b", re.I)
 P_FULLTIME = re.compile(r"\b(?:full[- ]?time|fte|permanent|perm role|direct hire)\b", re.I)
 P_DURATION = re.compile(r"(\d{1,2})\s*\+?\s*(?:(?:-|–|to)\s*(\d{1,2})\s*\+?\s*)?(months?|mos?\.?|mo|years?|yrs?)\b(?![- ]?(?:of\s+)?(?:experience|exp))", re.I)
@@ -417,6 +418,7 @@ class Requirement:
     arrangement: str = "unknown"
     arrangements_found: list = field(default_factory=list)
     no_c2c: bool = False
+    c2c_status: str | None = None  # contract track only: confirmed | excluded | unconfirmed (R-03)
     track: str = "fulltime"
     rate_min: float | None = None
     rate_max: float | None = None
@@ -468,6 +470,16 @@ def classify_arrangement(text: str, employment_type: str | None = None) -> tuple
     return arr, found, no_c2c
 
 
+def c2c_status_of(track: str, found: list[str], no_c2c: bool) -> str | None:
+    """confirmed: the post offers C2C; excluded: it says no C2C / W-2 only; unconfirmed: it does not say.
+    Never inferred from the staffing company or the rate."""
+    if track != "contract":
+        return None
+    if no_c2c:
+        return "excluded"
+    return "confirmed" if "c2c" in found else "unconfirmed"
+
+
 def parse_duration(text: str) -> tuple[str | None, float | None]:
     for m in P_DURATION.finditer(text or ""):
         ctx = text[max(0, m.start() - 40): m.end() + 40].lower()
@@ -497,6 +509,7 @@ def parse_requirement(text: str, *, employment_type: str | None = None, sender: 
             and (r.rate_min or r.duration_months)):
         r.arrangement = "w2_contract"
         r.track = "contract"
+    r.c2c_status = c2c_status_of(r.track, r.arrangements_found, r.no_c2c)
     emails = [e for e in P_EMAIL.findall(text or "") if not re.search(r"(noreply|no-reply|donotreply|example\.(com|org))", e, re.I) or "example" in e]
     if sender:
         m = P_EMAIL.search(sender)

@@ -27,6 +27,9 @@ tracks:
     # Arrangement acceptability score 0..1. C2C is compatible with your existing employer arrangement.
     arrangement_scores: {c2c: 1.0, c2h: 0.8, w2_contract: 0.4, "1099": 0.4, contract_unspecified: 0.7, fulltime: 0.0, unknown: 0.5}
     min_duration_months: 3
+    # Personal 1099 is not compatible with an existing employer arrangement: 1099-only posts are blocked
+    # (shown, never recommended or alerted) unless this is true. "C2C or 1099" posts are C2C and not blocked.
+    allow_1099: false
 
 # Role families: title patterns are case-insensitive regular expressions.
 roles:

@@ -132,7 +132,8 @@ class Sponsorship(Suite):
 
 class ContractParsing(Suite):
     name, dataset = "contract_parsing", "contract_parsing"
-    thresholds = {"field_accuracy": 0.9, "fields.arrangement": 0.85, "fields.rate_min": 0.9, "fields.track": 0.9}
+    thresholds = {"field_accuracy": 0.9, "fields.arrangement": 0.85, "fields.rate_min": 0.9, "fields.track": 0.9,
+                  "fields.c2c_status": 0.9}
 
     def run(self, cfg):
         rows, _ = load(self.dataset)
