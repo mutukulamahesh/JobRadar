@@ -160,6 +160,14 @@ def test_verified_requires_live_availability():
     assert any("availability" in n for n in j.verification_notes)
 
 
+def test_legacy_verified_without_availability_is_reverified():
+    """A v0.1.0 row: verified under the old rules, availability never checked, nothing changed since."""
+    jid = _add(source="hn", external_id="hn-legacy", needs_scoring=False, verification_status="verified",
+               availability="unchecked")
+    _process()
+    assert _get(jid).verification_status == "needs_review"
+
+
 def test_ats_job_in_latest_poll_is_live():
     with session_scope() as s:
         co = Company(name="Globex", normalized_name="globex", discovered_via="manual")

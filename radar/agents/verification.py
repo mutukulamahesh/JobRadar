@@ -186,7 +186,12 @@ def process(ctx, changed_ids: list[int]) -> dict:
             if now - ref > timedelta(days=limit):
                 job.status, job.verification_status = "stale", "stale"
                 counts["stale"] += 1
-        jobs = list(s.scalars(select(Job).where(Job.needs_scoring.is_(True), Job.status == "open")))
+        # new/changed jobs, plus rows whose verification predates the availability rule (e.g. a v0.1.0
+        # database): "verified" without live availability, or ATS jobs never availability-checked
+        jobs = list(s.scalars(select(Job).where(Job.status == "open", or_(
+            Job.needs_scoring.is_(True),
+            (Job.verification_status == "verified") & (Job.availability.is_(None) | Job.availability.not_in(LIVE)),
+            Job.board_id.is_not(None) & Job.availability_checked_at.is_(None)))))
         boards = {b.id: b for b in s.scalars(select(CareerBoard).where(CareerBoard.id.in_({j.board_id for j in jobs if j.board_id})))}
         for job in jobs:
             status, notes, conf = verify_job(job, boards.get(job.board_id), cfg)
