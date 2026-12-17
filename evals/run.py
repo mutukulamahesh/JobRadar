@@ -222,13 +222,22 @@ class Identity(Suite):
 
 class Dedup(Suite):
     name, dataset = "dedup", "dedup_pairs"
-    thresholds = {"precision": 0.95, "recall": 0.75}
+    thresholds = {"precision": 0.95, "recall": 0.75, "grouping_accuracy": 1.0}
 
     def run(self, cfg):
         rows, _ = load(self.dataset)
         tp = fp = fn = 0
         fails = []
+        groupings = grouping_ok = 0
         for r in rows:
+            if "records" in r:  # D-16: whole-group check, e.g. two ATS openings + one generic recruiter email
+                got = self._grouping(r["records"])
+                groupings += 1
+                grouping_ok += got == {"groups": r["expected_groups"], "ambiguous": r["expected_ambiguous"]}
+                if got != {"groups": r["expected_groups"], "ambiguous": r["expected_ambiguous"]}:
+                    fails.append({"id": r.get("id"), "kind": "grouping", "got": got,
+                                  "expected": {"groups": r["expected_groups"], "ambiguous": r["expected_ambiguous"]}})
+                continue
             a, b = r["a"], r["b"]
             dup, why = S.is_duplicate(a, b)
             exp = r["expected_dup"]
@@ -238,7 +247,23 @@ class Dedup(Suite):
             if dup != exp:
                 fails.append({"a": a, "b": b, "reason": why, "expected_dup": exp,
                               "kind": "false_dup" if dup else "missed_dup"})
-        return {**prf(tp, fp, fn), "n": len(rows)}, fails
+        m = {**prf(tp, fp, fn), "n": len(rows)}
+        if groupings:
+            m["grouping_accuracy"] = grouping_ok / groupings
+        return m, fails
+
+    @staticmethod
+    def _grouping(records: list[dict]) -> dict:
+        from types import SimpleNamespace
+
+        from radar.agents.verification import group_listings
+
+        inputs = {i: rec for i, rec in enumerate(records)}
+        roots, amb = group_listings([SimpleNamespace(id=i) for i in inputs], inputs)
+        by_root: dict[int, list[int]] = {}
+        for i, r in roots.items():
+            by_root.setdefault(r, []).append(i)
+        return {"groups": sorted(sorted(g) for g in by_root.values()), "ambiguous": sorted(amb)}
 
 
 class Location(Suite):
@@ -466,8 +491,64 @@ class Operational(Suite):
             self.thresholds = saved
 
 
+class RealLabelled(Suite):
+    """E-01: parsers vs. human labels on redacted REAL postings (data/evals, never committed).
+
+    Not judged until MIN_LABELS postings are labelled; until then it reports how many exist, nothing more."""
+
+    name, dataset = "real_labelled", ""
+    MIN_LABELS = 20
+    FIELDS = ("role_relevant", "track", "arrangement", "c2c_status", "sponsorship_status", "workplace", "is_us")
+    thresholds = {"fields.role_relevant": 0.85, "fields.track": 0.85, "fields.c2c_status": 0.8}
+
+    @staticmethod
+    def predict(p: dict, cfg: dict) -> dict:
+        from radar.tools.intel import build_job_fields
+
+        f = build_job_fields(cfg=cfg, source="email" if p["source"] == "email" else "hn", external_id=p["id"],
+                             title=p["title"], company_name=p.get("company") or "", description=p["text"],
+                             location=p.get("location"), free_text_roles=p["source"] != "ats")
+        return {"role_relevant": "yes" if f.get("role_family") else "no", "track": f.get("track"),
+                "arrangement": f.get("arrangement"), "c2c_status": f.get("c2c_status") or "n/a",
+                "sponsorship_status": f.get("sponsorship_status"), "workplace": f.get("workplace"),
+                "is_us": {True: "yes", False: "no"}.get(f.get("is_us"), "unknown")}
+
+    def run(self, cfg):
+        from evals.real_sample import load_labels, load_postings
+
+        posts = {p["id"]: p for p in load_postings()}
+        labels = {k: v for k, v in load_labels().items() if k in posts}
+        m: dict = {"postings": len(posts), "labelled": len(labels),
+                   "labellers": sorted({v.get("labeller") or "?" for v in labels.values()})}
+        ok, tot, fails = Counter(), Counter(), []
+        confusion: dict[str, Counter] = defaultdict(Counter)
+        for pid, lab in labels.items():
+            pred = self.predict(posts[pid], cfg)
+            for fld in self.FIELDS:
+                want = lab.get(fld)
+                if want in (None, "", "unsure"):
+                    continue
+                tot[fld] += 1
+                ok[fld] += pred[fld] == want
+                confusion[fld][f"{want} -> {pred[fld]}"] += 1
+                if pred[fld] != want:
+                    fails.append({"id": pid, "field": fld, "expected": want, "got": pred[fld], "title": posts[pid]["title"][:80]})
+        m["fields"] = {f: round(ok[f] / tot[f], 3) for f in self.FIELDS if tot[f]}
+        m["support"] = dict(tot)
+        m["confusion"] = {f: dict(c) for f, c in confusion.items()}
+        if tot:
+            m["field_accuracy"] = round(sum(ok.values()) / sum(tot.values()), 3)
+        return m, fails
+
+    def judge(self, metrics):
+        if metrics.get("labelled", 0) < self.MIN_LABELS:
+            return True, [f"not judged: {metrics.get('labelled', 0)} human-labelled real postings (< {self.MIN_LABELS}); "
+                          "run `python -m evals.real_sample` and label them on the 'Label real postings' page"]
+        return super().judge(metrics)
+
+
 SUITES: dict[str, type[Suite]] = {c.name: c for c in (Sponsorship, ContractParsing, RoleRelevance, Identity, Dedup,
-                                                     Location, Skills, Ranking, Operational)}
+                                                     Location, Skills, Ranking, Operational, RealLabelled)}
 
 
 # ---------------------------------------------------------------- runner
@@ -485,7 +566,7 @@ def run_suites(names: list[str] | None = None, store: bool = True) -> list[dict]
         except Exception as e:  # noqa: BLE001 - an eval crash is itself a reported failure
             metrics, fails, passed, misses = {"error": f"{type(e).__name__}: {e}"}, [], False, ["suite crashed"]
         ms = int((time.perf_counter() - t0) * 1000)
-        version = load(suite.dataset)[1] if suite.dataset else "telemetry"
+        version = load(suite.dataset)[1] if suite.dataset else ("real-labels" if name == "real_labelled" else "telemetry")
         res = {"suite": name, "dataset_version": version, "passed": passed, "threshold_misses": misses,
                "metrics": metrics, "failures": fails[:100], "failure_count": len(fails), "duration_ms": ms}
         results.append(res)
@@ -508,7 +589,7 @@ def _headline(r: dict) -> str:
     m = r["metrics"]
     keys = ["accuracy", "family_accuracy", "field_accuracy", "pairwise_accuracy", "precision", "recall",
             "workflow_completion_rate", "tool_success_rate", "handoff_validity_rate"]
-    parts = [f"{k}={m[k]}" for k in keys if isinstance(m.get(k), (int, float))]
+    parts = [f"{k}={m[k]}" for k in keys + ["grouping_accuracy", "labelled"] if isinstance(m.get(k), (int, float))]
     if "micro" in m:
         parts.append(f"P={m['micro']['precision']} R={m['micro']['recall']}")
     if "relevant" in m:

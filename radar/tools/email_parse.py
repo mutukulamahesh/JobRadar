@@ -18,6 +18,7 @@ from datetime import datetime
 from bs4 import BeautifulSoup
 
 from radar.tools.text import P_EMAIL, html_to_text
+from radar.tools.urls import canonical_job_url, first_application_link, is_application_url, job_identity
 
 JOB_LINK_HOSTS = (r"(dice\.com/job-detail|linkedin\.com/(?:comm/)?jobs/view|indeed\.com/(?:viewjob|rc/clk|pagead)|"
                   r"ziprecruiter\.com/(?:c|k|jobs)|glassdoor\.com/job-listing|monster\.com/job-openings)")
@@ -35,9 +36,21 @@ NEGATIVE = re.compile(r"order (?:confirmation|#|number)|invoice|receipt|password
                       r"newsletter|one-time (?:code|passcode)|verification code", re.I)
 
 
+def email_body_text(text: str | None, html: str | None) -> str:
+    """Normalized text of an email (D-15): the plain-text part, or the HTML part when the plain text is
+    missing or only a stub ("view this email in your browser")."""
+    t = (text or "").strip()
+    h = html_to_text(html) if html else ""
+    if not t:
+        return h
+    if h and len(t) < 200 and len(h) > 2 * len(t):
+        return h
+    return t
+
+
 def relevance(subject: str, sender: str | None, text: str, html: str = "") -> tuple[bool, str]:
-    """Deterministic, conservative relevance filter. Returns (relevant, reason)."""
-    subj, body = subject or "", (text or "")[:6000]
+    """Deterministic, conservative relevance filter, on either body format. Returns (relevant, reason)."""
+    subj, body = subject or "", email_body_text(text, html)[:6000]
     if NEGATIVE.search(subj) or NEGATIVE.search(body[:1500]):
         return False, "transactional/marketing email"
     if sender and ALERT_SENDERS.search(sender):
@@ -153,24 +166,43 @@ def _vendor_company(*texts: str | None) -> str:
     return "Unknown (recruiter email)"
 
 
+GENERIC_LABEL = re.compile(r"^(?:view|see|apply|apply now|easy apply|view job|view details|more|learn more|details|"
+                           r"see (?:all|more) jobs|view all(?: jobs)?|search jobs|save|share|unsubscribe|click here)\W*$", re.I)
+
+
+def alert_links(html: str, *, sender: str | None, date, ref: str | None) -> list[dict]:
+    """Job links in an alert email, one posting per distinct job identity. Two Indeed jobs differ in `jk`;
+    the same job linked twice (title + "Apply" button) is one posting; tracking parameters never split a job."""
+    soup = BeautifulSoup(html, "lxml")
+    by_id: dict[str, dict] = {}
+    for a in soup.find_all("a", href=True):
+        href, label = a["href"].strip(), a.get_text(" ", strip=True)
+        if not re.search(JOB_LINK_HOSTS, href, re.I) or not is_application_url(href):
+            continue
+        ident = job_identity(href)
+        if not ident:
+            continue
+        good_label = 6 <= len(label) <= 140 and not GENERIC_LABEL.match(label)
+        p = by_id.get(ident)
+        if p is None:
+            container = a.find_parent(["td", "tr", "div", "li"]) or a
+            p = by_id[ident] = {"external_id": hashlib.sha256(ident.encode()).hexdigest()[:20], "title": None,
+                                "description": container.get_text(" ", strip=True)[:600], "apply_url": canonical_job_url(href),
+                                "company": None, "location": None, "sender": sender, "posted_at": date,
+                                "kind": "alert_link", "message_ref": ref}
+        if good_label and not p["title"]:
+            p["title"] = label
+    return [p for p in by_id.values() if p["title"]]
+
+
 def parse_message(*, subject: str, sender: str | None, date: datetime | None, text: str, html: str = "",
                   ref: str | None = None) -> list[dict]:
     """-> postings: {external_id, title, description, apply_url, company, location, sender, posted_at, kind, message_ref}"""
-    body = text or html_to_text(html or "")
-    # 1. alert digests: one posting per job link
-    links = []
-    if html:
-        soup = BeautifulSoup(html, "lxml")
-        for a in soup.find_all("a", href=True):
-            href, label = a["href"], a.get_text(" ", strip=True)
-            if re.search(JOB_LINK_HOSTS, href, re.I) and 6 <= len(label) <= 140:
-                container = a.find_parent(["tr", "td", "div", "table"]) or a
-                links.append({"external_id": hashlib.sha256(href.split("?")[0].encode()).hexdigest()[:20],
-                              "title": label, "description": container.get_text(" ", strip=True)[:600], "apply_url": href,
-                              "company": None, "location": None, "sender": sender, "posted_at": date, "kind": "alert_link",
-                              "message_ref": ref})
-    if len(links) >= 2:
-        return list({p["external_id"]: p for p in links}.values())
+    body = email_body_text(text, html)
+    # 1. alert digests: one posting per distinct job (D-14: identity from the job id in the link, e.g. Indeed jk)
+    links = alert_links(html, sender=sender, date=date, ref=ref) if html else []
+    if len(links) >= 2 or (links and sender and ALERT_SENDERS.search(sender)):
+        return links
     # 2. several requirements in one email
     sig = _signature(body)
     sections = split_requirements(body)
@@ -178,22 +210,22 @@ def parse_message(*, subject: str, sender: str | None, date: datetime | None, te
         out = []
         for sec in sections:
             title = (_title_of(sec) or clean_subject(subject))[:300]
-            client, loc, link = CLIENT.search(sec), LOCATION.search(sec), LINK.search(sec)
+            client, loc = CLIENT.search(sec), LOCATION.search(sec)
             frm = FROM_LINE.search(sec)  # group digests: each message has its own author
             sec_sender = frm.group(1).strip() if frm else sender
             # the section's own terms decide (a "C2C" subject must not override "W2 only" in one section)
             desc = sec.strip() + (f"\n\n{sig}" if sig and sig not in sec else "")
             out.append({"external_id": hashlib.sha256(_norm(f"{subject}|{sec}").encode()).hexdigest()[:20], "title": title,
-                        "description": desc, "apply_url": link.group(0).rstrip(".,)") if link else None,
+                        "description": desc, "apply_url": first_application_link(sec),
                         "company": (client.group(1).strip()[:120] if client else None) or _vendor_company(sec_sender, sec, body),
                         "location": loc.group(1).strip()[:200] if loc else None, "sender": sec_sender, "posted_at": date,
                         "kind": "requirement_multi", "message_ref": ref})
         return out
     # 3. a single requirement
     title = (_title_of(body) or clean_subject(subject) or "Untitled requirement")[:300]
-    client, loc, link = CLIENT.search(body), LOCATION.search(body), LINK.search(body)
+    client, loc = CLIENT.search(body), LOCATION.search(body)
     return [{"external_id": hashlib.sha256(_norm(f"{subject}|{body}").encode()).hexdigest()[:20], "title": title,
-             "description": f"{subject}\n{body}".strip(), "apply_url": link.group(0).rstrip(".,)") if link else None,
+             "description": f"{subject}\n{body}".strip(), "apply_url": first_application_link(body),
              "company": (client.group(1).strip()[:120] if client else None) or _vendor_company(sender, body),
              "location": loc.group(1).strip()[:200] if loc else None, "sender": sender, "posted_at": date,
              "kind": "requirement", "message_ref": ref}]

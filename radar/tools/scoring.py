@@ -159,8 +159,11 @@ def arrangement_score(job: dict, cfg: dict) -> tuple[float, str]:
     if c2c == "excluded" or ((job.get("sponsorship_flags") or {}).get("no_c2c") and arr != "c2c"):
         s = min(s, 0.3)
         note += " (no C2C)"
-    elif c2c == "unconfirmed":
-        note += " (C2C not stated: ask the recruiter)"
+    elif c2c == "conditional":
+        s = min(s, 0.8)  # depends on a condition you may not meet (e.g. approved vendors only)
+        note += f" (C2C conditional: {job.get('c2c_condition') or 'see evidence'})"
+    elif c2c == "unknown":
+        note += " (C2C not stated or contradictory: ask the recruiter)"
     elif c2c == "confirmed" and arr != "c2c":
         note += " (C2C accepted)"
     return s, note
@@ -240,9 +243,6 @@ TITLE_NOISE = re.compile(r"\b(remote|hybrid|on-?site|onsite|contract|contractor|
                          r"opening|position|role|job)\b")
 REQ_ID = re.compile(r"\b(?:req(?:uisition)?|job|position|posting)\s*(?:id|#|no\.?|number|code)\s*[:#]?\s*([A-Z]{0,5}[-_]?\d{3,}[A-Z0-9-]*)"
                     r"|\b(?:req(?:uisition)?)\s*[:#]\s*([A-Z]{0,5}[-_]?\d{3,}[A-Z0-9-]*)", re.I)
-URL_KEEP_PARAMS = ("gh_jid", "jk", "currentjobid", "jobid", "job_id", "id", "lever-via")
-
-
 def seniority_of(title: str) -> frozenset[str]:
     words = re.findall(r"[a-z0-9]+", (title or "").lower())
     return frozenset(SENIORITY_TOKENS[w] for w in words if w in SENIORITY_TOKENS and not (w == "lead" and "team" in words))
@@ -265,14 +265,10 @@ def requisition_id(*texts: str | None) -> str | None:
 
 
 def normalize_url(url: str | None) -> str | None:
-    if not url or not re.match(r"https?://", url):
-        return None
-    from urllib.parse import parse_qsl, urlsplit
+    """Identity-preserving URL key (D-14): canonical job links, tracking removed, unknown parameters kept."""
+    from radar.tools.urls import job_identity
 
-    u = urlsplit(url.strip())
-    keep = sorted((k.lower(), v) for k, v in parse_qsl(u.query) if k.lower() in URL_KEEP_PARAMS)
-    path = re.sub(r"/+$", "", u.path)
-    return (u.netloc.lower().removeprefix("www.") + path + ("?" + "&".join(f"{k}={v}" for k, v in keep) if keep else "")).lower()
+    return job_identity(url)
 
 
 def location_key(location: str | None) -> str | None:
@@ -283,36 +279,67 @@ def location_key(location: str | None) -> str | None:
     return re.sub(r"[^a-z ]", "", location.lower().split(",")[0]).strip() or None
 
 
-def is_duplicate(a: dict, b: dict) -> tuple[bool, str]:
-    """a/b: company, title, location, source, external_id, board_id, apply_url, description. -> (dup, reason)."""
+def _same_host_distinct_links(a: dict, b: dict) -> bool:
+    """Two application links on the same ATS/job board that identify different jobs (two Indeed jk's, two
+    Greenhouse job ids) are two openings."""
+    from urllib.parse import urlsplit
+
+    from radar.tools.urls import is_application_url
+
+    ua, ub = normalize_url(a.get("apply_url")), normalize_url(b.get("apply_url"))
+    if not ua or not ub or ua == ub or not (is_application_url(a.get("apply_url")) and is_application_url(b.get("apply_url"))):
+        return False
+    return urlsplit("https://" + ua).hostname == urlsplit("https://" + ub).hostname
+
+
+def duplicate_verdict(a: dict, b: dict) -> tuple[str, str]:
+    """a/b: company, title, location, source, external_id, board_id, apply_url, description.
+
+    -> (verdict, reason), verdict one of
+       same      positive identity evidence (same record / requisition id / application URL / matching descriptions)
+       possible  same company, title (incl. seniority) and location, but nothing more to compare
+       distinct  hard evidence of two openings (same ATS board, different requisition ids or job links); a
+                 duplicate group may never contain a distinct pair, directly or through a third listing (D-16)
+       different not the same job (company, seniority, title, location or description differ)
+    """
     from rapidfuzz import fuzz
 
     if a.get("source") == b.get("source") and a.get("external_id") and a.get("external_id") == b.get("external_id"):
-        return True, "same source record"
+        return "same", "same source record"
     if a.get("board_id") and a.get("board_id") == b.get("board_id"):
-        return False, "distinct requisitions on the same board"  # an ATS gives every opening its own id
+        return "distinct", "distinct requisitions on the same board"  # an ATS gives every opening its own id
     ca, cb = normalize_company_name(a.get("company") or ""), normalize_company_name(b.get("company") or "")
     if not ca or not cb or (ca != cb and fuzz.token_sort_ratio(ca, cb) < 92):
-        return False, "different company"
+        return "different", "different company"
     ra = requisition_id(a.get("title"), a.get("description"))
     rb = requisition_id(b.get("title"), b.get("description"))
     if ra and rb:
-        return (True, "same requisition id") if ra == rb else (False, "different requisition ids")
+        return ("same", "same requisition id") if ra == rb else ("distinct", "different requisition ids")
     ua, ub = normalize_url(a.get("apply_url")), normalize_url(b.get("apply_url"))
     if ua and ua == ub:
-        return True, "same application URL"
+        return "same", "same application URL"
+    if _same_host_distinct_links(a, b):
+        return "distinct", "different job links on the same job site"
     if seniority_of(a.get("title")) != seniority_of(b.get("title")):
-        return False, "different seniority"
+        return "different", "different seniority"
     ta, tb = core_title(a.get("title")), core_title(b.get("title"))
     if not ta or not tb or fuzz.token_sort_ratio(ta, tb) < 92:
-        return False, "different title"
+        return "different", "different title"
     la, lb = location_key(a.get("location")), location_key(b.get("location"))
     if la and lb and la != lb:
-        return False, "different location"
+        return "different", "different location"
     da, db = (a.get("description") or "")[:3000], (b.get("description") or "")[:3000]
     if len(da) >= 300 and len(db) >= 300:
         sim = fuzz.token_set_ratio(da.lower(), db.lower())
         if sim < 70:
-            return False, f"different descriptions ({sim:.0f}%)"
-        return True, f"same title, company and location; descriptions {sim:.0f}% similar"
-    return True, "same title, company and location"
+            return "different", f"different descriptions ({sim:.0f}%)"
+        return "same", f"same title, company and location; descriptions {sim:.0f}% similar"
+    return "possible", "same title, company and location"
+
+
+def is_duplicate(a: dict, b: dict) -> tuple[bool, str]:
+    """Pairwise view (evals): same or possible -> duplicate. Grouping uses duplicate_verdict directly."""
+    v, why = duplicate_verdict(a, b)
+    return v in ("same", "possible"), why
+
+

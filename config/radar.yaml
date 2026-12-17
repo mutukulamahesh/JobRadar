@@ -121,19 +121,26 @@ sources:
   email_inbox:   {enabled: true, interval_minutes: 15, stale_after_days: 14}   # manual drop folder (fallback)
   # Email Discovery Agent: read-only mailbox sync (see docs/EMAIL_SETUP.md). Interval 15-30 min recommended.
   # Without credentials the agent is not scheduled and shows 'awaiting OAuth client credentials'.
+  # Mailboxes (read-only). Safe default (D-18): nothing is read until you select labels/folders. Backlogs drain
+  # newest-first across runs and the sync point only advances when nothing is left unread (D-13).
   gmail:
     enabled: true
     interval_minutes: 20
-    lookback_days: 14            # first sync window
-    max_messages_per_run: 200
-    labels: []                   # e.g. ['Jobs', 'Recruiters']; empty = whole mailbox, filtered by query
+    initial_lookback_days: 7     # first sync window (safe initial mode); later syncs continue from the sync point
+    lookback_days: 14            # never look further back than this
+    max_messages_per_run: 200    # read per run; the rest stays in the backlog for the next run
+    max_list_ids: 5000
+    labels: []                   # REQUIRED: e.g. ['Jobs']; see `python -m radar.cli email-labels gmail`
+    search_all_mail: false       # opt-in: search the whole mailbox with `query` instead of labels
     query: ''                    # Gmail search syntax; empty = built-in job-alert/recruiter query
   outlook:
     enabled: true
     interval_minutes: 20
+    initial_lookback_days: 7
     lookback_days: 14
     max_messages_per_run: 200
-    folders: [inbox]             # well-known names (inbox, junkemail) or display names ('Jobs')
+    max_list_ids: 5000
+    folders: []                  # REQUIRED: e.g. ['Jobs'] or ['inbox']; see `python -m radar.cli email-labels outlook`
   gov_inbox:     {enabled: true, interval_minutes: 60, fiscal_years: [2024, 2025, 2026]}
   career_monitoring:
     enabled: true
@@ -161,3 +168,8 @@ http:
   user_agent: 'OpportunityRadar/0.1 (personal job search tool; respects robots.txt)'
   timeout_seconds: 20
   max_retries: 3
+
+# Availability checks (D-17, D-18): HTTP 200 alone is never "open"; only validated application links are fetched.
+verification:
+  link_checks_per_run: 30
+  ats_max_age_hours: 24        # ATS feed evidence older than this is "unknown", not "open"

@@ -95,6 +95,28 @@ Work happens on the `dev` branch only. Each item is closed only when its accepta
 | D-11 | H-1B1 counted as H-1B | Explicit normalized visa-class matching. Tests for H-1B, H-1B1, E-3 and missing or unknown classes. | ✅ exact normalized `H1B`; VISA_CLASS required; `test_visa_class_exact_matching` |
 | D-12 | Merge loses sponsorship history | Transactional merge keeps non-overlapping stats, reconciles overlaps without double counting, keeps case-level evidence, and writes an audit record. Name + state alone is not conclusive identity: the link is flagged for review. | ✅ `tools/sponsorship.combine_stats`, transactional merge + `company_merge_log`; name+state only links gov↔gov records; 6 tests |
 
+### P0: Defects from PR #1 review of 24251fe (2026-12-17)
+
+| ID | Defect | Acceptance criteria | Status |
+|---|---|---|---|
+| D-13 | Gmail incremental sync skipped older mail | Never skip older messages when the per-run limit is reached; persist backlog progress; watermark never passes unprocessed mail; provider received timestamps; 500 messages / 200 limit / crash / restart test; same for multiple Outlook folders. | ✅ list all ids per label/folder (newest first) → read ≤ `max_messages_per_run` → rest is a persisted **backlog** drained on the next runs (source is due while backlog > 0); checkpoint every 25; watermark advances only when backlog = 0 and the listing was complete; Gmail `internalDate`, Outlook `receivedDateTime`. `test_d13_*` (Gmail 500/200 with crash at message 130 + restart: 500 unique, none twice; Outlook 2 folders × 60 at 50/run) |
+| D-14 | Email job identity collapsed distinct jobs | Keep Indeed `jk` and other identity params; strip tracking only when identity is unchanged; single- and multi-link alerts; two Indeed jobs in one email give two records. | ✅ `tools/urls.canonical_job_url` (Indeed jk/vjk, LinkedIn job id, Glassdoor id, unknown params kept, only known tracking params dropped); one posting per job identity; `test_d14_*` + 5 canonical-URL cases + 2 eval pairs |
+| D-15 | HTML-only emails ignored | Extract text from HTML; relevance on both formats; HTML-only recruiter mails, alerts, Google Groups. | ✅ `email_body_text` (HTML used when text is empty or a stub); `test_d15_*` |
+| D-16 | Transitive dedup merged distinct openings | Indirect grouping never combines distinct ATS requisitions; constraints across whole groups; ambiguous matches visible as "possible duplicate"; three-record regression test. | ✅ `duplicate_verdict` (same / possible / distinct / different) + constrained `group_listings`: strong links merge only when no distinct pair would end up in one group; ambiguity decided on strong groups only (order-independent); ambiguous listings stay primary with `dup_candidates`, labelled in the UI. `test_d16_*` (4) + 3 whole-group eval rows (grouping accuracy 1.0) |
+| D-17 | HTTP 200 treated as "open" | States: open (confirmed) / link accessible / unknown / closed; detect expired/filled; generic-careers redirects, closed-but-200 pages, stale ATS evidence. | ✅ `assess_page` + `availability_from_board` (ATS feed older than `ats_max_age_hours` → unknown); "verified" requires open (confirmed); legacy values migrated. **Live run found a false "open":** HN comment pages show the title and "apply" → discussion hosts can now only be "link accessible". `test_d17_*` (8 page states in one run, stale board, discussion post) |
+| D-18 | Email links fetched unsafely | All email URLs untrusted; block localhost/private/unsafe incl. via redirects; never follow unsubscribe/tracking/auth/unrelated links; secrets out of repo and telemetry; explicit Gmail labels / Outlook folders by default. | ✅ `tools/urls`: `is_application_url` allow-list, `unsafe_reason` (scheme, credentials, ports, localhost/.local/dotless, numeric hosts, non-global IPs incl. DNS answers), `safe_get` validates every redirect hop; mail tools log ids/counts only; labels/folders required (`awaiting_selection`), whole-mailbox search is opt-in. `test_d18_*` (15 unsafe URLs, DNS-to-private, redirect to 169.254.169.254 not followed, 16 link-type cases, unsubscribe never fetched, telemetry free of token/content) |
+| D-19 | C2C negation / conditions | "C2C not allowed", "not open to C2C", "corp to corp is not accepted" → excluded; vendor-only etc. → conditional; insufficient or contradictory → unknown; evidence shown; 1099-only stays blocked. | ✅ `analyze_c2c` (negation before/after, conditions, W2-only, contradiction) with evidence quotes + condition stored on the job and shown in details; conditional capped below confirmed. `test_d19_*` (20 phrasings + 5) + 7 eval rows |
+
+### Readiness (2026-12-17 review)
+
+| ID | Item | Status |
+|---|---|---|
+| RD-1 | Rerun all tests, regressions, evals, e2e | ✅ see Verification log |
+| RD-2 | Backward compatibility with existing databases | ✅ v0.1.0 DB + a copy of the real `data/radar.db` |
+| RD-3 | Gmail onboarding guide + safe initial sync | ✅ `docs/GMAIL_QUICKSTART.md`; `initial_lookback_days: 7`, labels required, `email-preview` dry run; ⏳ live Gmail sync awaits your OAuth client (not tested against a real mailbox) |
+| RD-4 | Source coverage page | ✅ C-01 below |
+| RD-5 | Independent labelled real-posting eval set | 🟡 E-01 below: tooling done, 80 redacted real postings sampled; **0 human labels yet** |
+
 ### P0: Government data and resumes
 | ID | Item | Acceptance criteria | Status |
 |---|---|---|---|
@@ -105,8 +127,8 @@ Work happens on the `dev` branch only. Each item is closed only when its accepta
 ### P1
 | ID | Item | Acceptance criteria | Status |
 |---|---|---|---|
-| C-01 | Source coverage page | Shows companies discovered (by source), career pages found, awaiting discovery, no supported ATS, active boards, new jobs per source (7 days), source errors and circuit states. | ⬜ |
-| E-01 | Independent real-job eval set | ≥ 100 real postings sampled stratified into a labelling queue; labelling UI hides predictions (blind); a suite reports P/R/F1 and FP/FN against human labels only. Data stays in `data/` (not committed). | ⬜ |
+| C-01 | Source coverage page | Per source: last successful sync, messages listed/read, jobs found (7 d), unique relevant open jobs, C2C-confirmed, confirmed-open, pending backlog, failures and last error; mailbox readiness. | ✅ `radar/coverage.py` + page *Source coverage*; `tests/test_coverage.py` (2) + UI smoke. Company-discovery funnel (career pages found / no supported ATS) still on Company Watchlist. |
+| E-01 | Independent real-job eval set | ≥ 100 real postings sampled stratified into a labelling queue; labelling UI hides predictions (blind); a suite reports P/R/F1 and FP/FN against human labels only. Data stays in `data/` (not committed). | 🟡 `evals/real_sample.py` (stratified, redacted, blind) → 80 real postings (43 HN, 37 ATS; no email jobs stored yet); page *Label real postings*; suite `real_labelled` (per-field accuracy + confusion, not judged below 20 labels). Awaiting human labels. |
 | S-01 | More startup and C2C sources | Evaluate and add permitted sources (documented in PROJECT_PLAN). | ⬜ |
 
 ### P2
@@ -117,7 +139,7 @@ Work happens on the `dev` branch only. Each item is closed only when its accepta
 ---
 
 ## M2: Reliability and notifications
-- ⬜ Labelled sample of ~100 real stored jobs (role, sponsorship, arrangement, US) as a held-out eval set
+- 🟡 Labelled sample of real stored jobs (E-01): tooling + 80-posting sample ready; awaiting human labels
 - ⬜ Circuit breaker per source and board (open after 5 failures, half-open retry)
 - ⬜ Adaptive polling (backoff for boards that don't change)
 - ⬜ Repost detection across 30 days; cross-source duplicate groups in the UI
@@ -168,3 +190,8 @@ Work happens on the `dev` branch only. Each item is closed only when its accepta
 | 2026-12-17 | evals | `python -m evals.run` | All 9 suites pass. Dedup: 20 pairs, P/R 1.0 (3 old seniority pairs were wrong and now expect "not duplicate"). Contract parsing now also scores `c2c_status` (15/15). Operational tool success 0.992. |
 | 2026-12-17 | E2E regression | `pytest tests/test_workflow.py` | 7 passed (full multi-agent cycle with stubbed sources, partial on failing source, pause, rescoring after interval, re-derivation, HITL outreach, recovery) |
 | 2026-12-17 | Backward compatibility | v0.1.0 tree via `git archive v0.1.0` → its own full cycle + LCA import + resume + application → DB opened by current dev code, 2 cycles, all pages rendered | First run FOUND a bug: v0.1.0 rows kept "verified" without an availability check. Fixed: verification re-checks such rows. After the fix: all agents success; 15 columns + `company_merge_log` added; no columns or rows lost (companies 2, jobs 4, matches 20, application + event, gov file, sponsor stat, resume); old contract job re-derived to `c2c_status=confirmed`; ATS jobs `live_ats`/verified; HN/email jobs `needs_review` (availability unchecked); all 10 pages render. |
+| 2026-12-17 | D-13…D-19, C-01, E-01 | `pytest` | 268 passed (new: `test_email_discovery.py` 29, `test_dedup_availability.py` 57, `test_c2c.py` 38, `test_coverage.py` 2, `test_real_eval.py` 5; every page incl. the 2 new ones renders) |
+| 2026-12-17 | evals | `python -m evals.run` | 10 suites, all pass. Contract parsing 22 rows incl. 7 D-19 rows (1.0; one label I wrote was wrong and was corrected: "C2C/W2 accepted … No C2C" is W-2 with C2C unknown). Dedup 23 pairs + 3 whole-group rows, P/R 1.0, grouping 1.0. `real_labelled`: not judged (0 human labels). |
+| 2026-12-17 | E2E regression | `pytest tests/test_workflow.py` | 7 passed |
+| 2026-12-17 | Backward compatibility | v0.1.0 DB (2 cycles, all pages) + copy of the real `data/radar.db` | v0.1.0: all agents success; no rows or columns lost; legacy availability values migrated (`live_ats` → `open_confirmed`), no "verified" job without confirmed availability; 10 pages render. Real DB copy: 95 jobs kept, no legacy values left. |
+| 2026-12-17 | D-17 live | `python -m radar.cli run-once` ×3 on the real DB | 30 real links checked: 16 "open", 8 accessible, 6 unknown (robots.txt / 403 / not an application link). Inspection found 14 of the 16 "open" were HN comment pages: **false positives**, fixed (discussion hosts can only be "accessible"); after recheck: HN 24 accessible, 2 open (employer pages), 6 unknown; ATS 70 open (fresh feed), 1 unknown; 1 Ashby link closed (HTTP 404). |

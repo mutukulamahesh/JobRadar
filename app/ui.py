@@ -46,7 +46,7 @@ def load_jobs(track: str | None = None) -> pd.DataFrame:
                c.team_size, c.funding_stage, j.role_family, j.best_profile, j.match_score, j.posted_at,
                j.first_seen_at, j.apply_url, j.source, j.eligibility_blocker AS blocker, j.verification_status AS verified,
                j.contact_email, a.status AS app_status, j.c2c_status AS c2c, j.availability, j.match_basis,
-               j.message_ref
+               j.message_ref, j.dup_candidates
         FROM job j LEFT JOIN company c ON c.id = j.company_id LEFT JOIN application a ON a.job_id = j.id
         {where} ORDER BY j.score DESC NULLS LAST""", **({"track": track} if track else {}))
     for col in ("posted_at", "first_seen_at"):
@@ -54,17 +54,18 @@ def load_jobs(track: str | None = None) -> pd.DataFrame:
     df["comp"] = df.apply(_comp_label, axis=1)
     df["posted"] = df["posted_at"].fillna(df["first_seen_at"])
     df["date_basis"] = df["posted_at"].notna().map({True: "posted", False: "first seen"})
-    df["availability"] = df["availability"].fillna("unchecked").map(lambda a: AVAILABILITY.get(a, a))
+    df["availability"] = df["availability"].fillna("unknown").map(lambda a: AVAILABILITY.get(a, a))
+    df["possible_dup"] = df["dup_candidates"].map(lambda v: "possible duplicate" if v not in (None, "", "[]") else "")
     df["match_basis"] = df["match_basis"].map(lambda b: BASIS.get(b, "-") if isinstance(b, str) else "-")
     df["c2c"] = df["c2c"].map(lambda v: C2C.get(v, "") if isinstance(v, str) else "")
     return df
 
 
 # Plain-language labels (D-05 availability, R-03 C2C, resume vs template)
-AVAILABILITY = {"live_ats": "live (in ATS feed)", "link_live": "link works", "link_blocked": "unknown (site blocks checks)",
-                "dead": "closed", "unchecked": "not checked"}
+AVAILABILITY = {"open_confirmed": "open (confirmed)", "link_accessible": "link works (not confirmed open)",
+                "unknown": "unknown", "closed": "closed"}
 BASIS = {"resume": "your resume", "template": "profile template (no resume uploaded)"}
-C2C = {"confirmed": "C2C ✓", "excluded": "no C2C", "unconfirmed": "C2C not stated"}
+C2C = {"confirmed": "C2C ✓", "conditional": "C2C conditional", "excluded": "no C2C", "unknown": "C2C unknown"}
 
 
 def _comp_label(r) -> str:
@@ -124,7 +125,7 @@ def job_table(df: pd.DataFrame, key: str, track: str | None = None) -> None:
     cols = ["score", "title", "company", "comp", "location", "workplace", "arrangement" if track != "fulltime" else "h1b_job",
             "c2c" if track != "fulltime" else "h1b_employer", "h1b_employer" if track != "contract" else "duration",
             "posted", "date_basis", "match_score", "best_profile", "match_basis", "source", "verified", "availability",
-            "app_status", "blocker", "apply_url"]
+            "possible_dup", "app_status", "blocker", "apply_url"]
     if track is None:
         cols.insert(3, "track")
     cols = list(dict.fromkeys(cols))
@@ -137,7 +138,7 @@ def job_table(df: pd.DataFrame, key: str, track: str | None = None) -> None:
             "posted": st.column_config.DatetimeColumn("Posted/seen", format="MMM D HH:mm"),
             "match_score": st.column_config.NumberColumn("Skill match", format="%.2f"),
             "h1b_job": "H-1B (job text)", "h1b_employer": "H-1B (employer history)", "best_profile": "Best profile",
-            "match_basis": "Matched against", "c2c": "C2C", "availability": "Availability",
+            "match_basis": "Matched against", "c2c": "C2C", "availability": "Availability", "possible_dup": "Duplicate?",
         })
     sel = [int(view.iloc[i]["id"]) for i in event.selection.rows] if event and event.selection else []
     b1, b2, _ = st.columns([1, 1, 4])
@@ -177,12 +178,22 @@ def job_detail(job_id: int) -> None:
                     f"\n\n**Comp:** {j.comp_text or 'not stated'} · **Duration:** {j.duration or '-'}")
         c2.markdown(f"**Job sponsorship status:** `{j.sponsorship_status}`\n\n**Flags:** {j.sponsorship_flags or '-'}"
                     f"\n\n**Verification:** {j.verification_status} ({j.confidence}) {'; '.join(j.verification_notes or [])}"
-                    f"\n\n**Availability:** {AVAILABILITY.get(j.availability or 'unchecked', j.availability)}"
+                    f"\n\n**Availability:** {AVAILABILITY.get(j.availability or 'unknown', j.availability)}"
+                    + (f" ({j.availability_note})" if j.availability_note else "")
                     + (f" (checked {j.availability_checked_at:%Y-%m-%d %H:%M} UTC)" if j.availability_checked_at else ""))
         link = (f"[Open email]({j.source_url})" if j.message_ref and j.source_url else
                 f"email `{j.message_ref}`" if j.message_ref else f"[posting]({j.source_url or j.apply_url})")
         c3.markdown(f"**Source:** {j.source} · {link}\n\n**Contact:** {j.contact_name or ''} {j.contact_email or ''} {j.contact_phone or ''}"
                     f"\n\n**Posted:** {j.posted_at or 'unverified'} · **First seen:** {j.first_seen_at:%Y-%m-%d %H:%M} UTC")
+        if j.track == "contract":
+            cond = f" (condition: {j.c2c_condition})" if j.c2c_condition else ""
+            st.markdown(f"**C2C: {C2C.get(j.c2c_status, '-')}**{cond}. Evidence (exact text):" if j.c2c_evidence else
+                        f"**C2C: {C2C.get(j.c2c_status, '-')}**: the posting does not mention C2C; ask the recruiter.")
+            for e in j.c2c_evidence or []:
+                st.markdown(f"- “{e}”")
+        if j.dup_candidates:
+            st.warning("Possible duplicate of job " + ", ".join(f"#{i}" for i in j.dup_candidates) +
+                       ": it matches more than one distinct opening, so it is shown separately.")
         if j.sponsorship_evidence:
             st.markdown("**Sponsorship evidence (exact text):**")
             for e in j.sponsorship_evidence:

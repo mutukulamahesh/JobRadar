@@ -9,7 +9,7 @@ What it can and cannot do:
 | | |
 |---|---|
 | Permission requested | **Gmail:** `gmail.readonly` only. **Outlook:** `Mail.Read` (+ `offline_access`) only. |
-| Can | Read messages that match your labels/folders and query, every 20 minutes (configurable 15–30). |
+| Can | Read messages in the Gmail labels / Outlook folders **you select** (nothing is read until you do), every 20 minutes (configurable 15–30). |
 | Cannot | Send, reply, forward, label, move, mark read, or delete anything. There is no code for it and the permission does not allow it. |
 | Stores | Jobs from relevant emails, each with a reference to the original message (`gmail:<id>` / `outlook:<id>`), plus the IDs of processed messages. Subjects and bodies of non-job emails are not stored. |
 | Tokens | `data/secrets/<provider>_token.json` on this computer. `data/` is git-ignored. Client IDs go in `.env`, which is also git-ignored. |
@@ -54,17 +54,19 @@ Until you finish this setup, the agent is not scheduled, and Settings / `email-s
 - To avoid weekly re-authorization, set **Audience → Publish app → In production**. This is a private app
   used only by you; you will keep seeing the unverified-app notice at sign-in.
 
-**Choosing which mail is read.**
-- By default, a built-in query matches alert senders (LinkedIn, Dice, Indeed, ZipRecruiter, Google Groups)
-  and requirement keywords (C2C, requirement, contract, hiring …).
-- To narrow it, create a Gmail label (e.g. *Jobs*) with Gmail filters that apply it to alerts and recruiter
-  mail, then set it in `config/radar.yaml` (or Settings):
-  ```yaml
-  sources:
-    gmail:
-      labels: [Jobs]
-      query: ''          # optional Gmail search syntax, e.g. 'from:dice.com OR subject:c2c'
+**Choosing which mail is read (required).**
+- Nothing is read until you select labels. The status shows `awaiting_selection` until then.
+- Create a Gmail label (e.g. *Jobs*) with filters that apply it to alerts and recruiter mail
+  ([GMAIL_QUICKSTART.md](GMAIL_QUICKSTART.md), step 1). Then select it:
+  ```powershell
+  .venv\Scripts\python -m radar.cli email-labels gmail              # list labels
+  .venv\Scripts\python -m radar.cli email-labels gmail --set "Jobs"
+  .venv\Scripts\python -m radar.cli email-preview gmail             # dry run, saves nothing
   ```
+  Or use **Settings → Credentials → Mailbox selection**.
+- Opt-in alternative: `search_all_mail: true` searches the whole mailbox with `query`. When `query` is
+  empty, a built-in query matches alert senders and requirement keywords. Use it only if labels do not
+  work for you.
 
 ## Outlook / Microsoft 365 (about 10 minutes)
 
@@ -88,14 +90,31 @@ Until you finish this setup, the agent is not scheduled, and Settings / `email-s
    .venv\Scripts\python -m radar.cli email-auth outlook
    .venv\Scripts\python -m radar.cli email-status
    ```
-6. Folders: `sources.outlook.folders` takes well-known names (`inbox`, `junkemail`) or your own folder
-   names (e.g. `Jobs`). The default is `[inbox]`.
+6. Folders (required, nothing is read until set): well-known names (`inbox`, `junkemail`) or your own folder
+   names (e.g. `Jobs`). Run `python -m radar.cli email-labels outlook --set "Jobs"`, then `email-preview outlook`.
 
 ## Day to day
 
-- **Schedule.** The worker syncs each authorized mailbox every `interval_minutes` (default 20). The first
-  sync looks back `lookback_days` (default 14). Later syncs are incremental: messages after the last
-  watermark that are not yet processed.
+- **Schedule.** The worker syncs each authorized mailbox every `interval_minutes` (default 20).
+- **Safe initial mode.** The first sync looks back only `initial_lookback_days` (default 7). Later syncs
+  continue from the last complete sync point, minus one day of overlap, and never look back further than
+  `lookback_days` (14).
+- **Backlog, not skipping.** At most `max_messages_per_run` (200) messages are read per run, newest first.
+  The rest are **pending**, and the next runs read them without waiting for the interval. The sync point
+  moves forward only when nothing is pending. Progress is saved every 25 messages, so an interrupted run
+  resumes without re-reading or losing mail. Every selected label or folder is listed, so a busy folder
+  cannot hide a quiet one.
+- **Dates** come from the provider: Gmail `internalDate`, Outlook `receivedDateTime`. The sender's
+  `Date:` header is not used.
+- **Links in emails are untrusted.** Only links that look like job applications (ATS or job-board posting
+  URLs) are ever checked. Unsubscribe, tracking, login and calendar links are never opened. Links to local,
+  private or unusual destinations are refused, including after redirects.
+- **Source coverage page.** Shows per mailbox:
+  - the last successful sync;
+  - messages listed and read;
+  - jobs found and relevant open jobs;
+  - C2C-confirmed jobs;
+  - pending messages and errors.
 - **Agent Operations page.** Shows each run: messages read, job emails, postings created, and non-job
   emails skipped by reason.
 - **Each job** links back to its original message ("Open email") through its message reference.
@@ -111,5 +130,6 @@ Until you finish this setup, the agent is not scheduled, and Settings / `email-s
 |---|---|
 | `awaiting_credentials` | `GMAIL_CLIENT_ID` / `OUTLOOK_CLIENT_ID` missing from `.env`. |
 | `awaiting_authorization` | Client configured; run `email-auth <provider>`. |
+| `awaiting_selection` | Authorized; choose labels/folders with `email-labels <provider> --set "Jobs"`. |
 | `reauthorization_required` | Refresh token expired or revoked (Gmail "Testing" apps: every 7 days). Run `email-auth` again. |
 | `access denied (HTTP 403)` | Gmail API not enabled in the project, or Mail.Read not consented (work accounts: ask your admin). |

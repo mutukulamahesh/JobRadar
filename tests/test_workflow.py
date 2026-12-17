@@ -79,7 +79,8 @@ def stubs(monkeypatch):
     stub("careers.scan_website", lambda ctx, url: {"boards": [("greenhouse", "acme")] if "acme" in url else [], "note": None})
     stub("careers.probe_slugs", lambda ctx, name, domain=None: [])
     stub("ats.greenhouse.fetch_jobs", gh_jobs)
-    stub("verify.check_links", lambda ctx, limit=30: {"checked": 0, "link_live": 0, "link_blocked": 0, "dead": 0, "unchecked": 0})
+    stub("verify.check_links", lambda ctx, limit=30, resolver=None: {"checked": 0, "open_confirmed": 0, "link_accessible": 0,
+                                                                     "unknown": 0, "closed": 0, "not_fetched": 0})
     return stub
 
 

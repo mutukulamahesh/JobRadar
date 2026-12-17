@@ -38,6 +38,15 @@ def get_source_state(ctx, key: str) -> dict:
                 "consecutive_failures": st.consecutive_failures, "cursor": dict(st.cursor or {}), "last_error": st.last_error}
 
 
+@tool("kb.save_source_cursor", category="kb", description="Checkpoint a source's sync cursor mid-run", log_calls=False)
+def save_source_cursor(ctx, key: str, cursor: dict) -> None:
+    """Progress checkpoint: keeps the cursor durable if the run is interrupted; does not count as a success."""
+    with session_scope() as s:
+        st = s.get(SourceState, key) or SourceState(key=key, cursor={})
+        s.add(st)
+        st.cursor = cursor
+
+
 @tool("kb.update_source_state", category="kb", description="Record a source sync outcome", log_calls=False)
 def update_source_state(ctx, key: str, *, success: bool, error: str | None = None, cursor: dict | None = None) -> None:
     with session_scope() as s:

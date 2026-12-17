@@ -47,6 +47,9 @@ def plan(ctx: AgentContext, forced: list[str]) -> tuple[list[str], dict[str, str
                         continue
                 st = ctx.call("kb.source_state", key)
                 due, why = source_due(st, int(sc.get("interval_minutes", 60)))
+                backlog = int((st.get("cursor") or {}).get("backlog") or 0)
+                if key in MAILBOXES and backlog and not st.get("consecutive_failures"):
+                    due, why = True, f"{backlog} messages in backlog"  # drain without waiting for the interval
                 due_any |= due
                 why_list.append(f"{key}: {why}")
             if due_any:

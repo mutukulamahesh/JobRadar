@@ -30,7 +30,7 @@ def seeded():
                   message_ref="gmail:abc", source_url="https://mail.google.com/mail/u/0/#all/abc", match_basis="template",
                   **common))
         s.add(Job(source="greenhouse", external_id="g1", title="Senior SDET", track="fulltime", arrangement="fulltime",
-                  availability="live_ats", match_basis="resume", apply_url="https://boards.greenhouse.io/globex/jobs/1", **common))
+                  availability="open_confirmed", match_basis="resume", apply_url="https://boards.greenhouse.io/globex/jobs/1", **common))
         s.add(GovFile(path="data/gov/inbox/LCA_Disclosure_Data_FY2026_Q1.xlsx", sha256="x" * 64, kind="LCA", fiscal_year=2026,
                       rows=10, status="failed", stage="validating", rows_accepted=0,
                       rejected={"missing visa class": 10}, validation={"usable rows": {"ok": False, "detail": "0 of 10"}},

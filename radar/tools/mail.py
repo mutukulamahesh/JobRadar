@@ -15,10 +15,10 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets as pysecrets
 import time
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -80,6 +80,7 @@ def _token_url(provider: str) -> str:
 @tool("mail.status", category="mail", description="Is a mailbox connector configured and authorized? (no network)", log_calls=False)
 def mail_status(ctx, provider: str) -> dict:
     c = _client(provider)
+    cfg = ctx.cfg if ctx is not None else __import__("radar.config", fromlist=["load_config"]).load_config()
     if not c["client_id"]:
         env = "GMAIL_CLIENT_ID" if provider == "gmail" else "OUTLOOK_CLIENT_ID"
         return {"provider": provider, "state": "awaiting_credentials",
@@ -90,6 +91,10 @@ def mail_status(ctx, provider: str) -> dict:
                 "detail": f"client configured; run: python -m radar.cli email-auth {provider}"}
     if tok.get("revoked"):
         return {"provider": provider, "state": "reauthorization_required", "detail": tok.get("revoked")}
+    if not selection(cfg, provider)["ok"]:
+        what = "Gmail labels" if provider == "gmail" else "Outlook folders"
+        return {"provider": provider, "state": "awaiting_selection",
+                "detail": f"authorized; choose the {what} to read: python -m radar.cli email-labels {provider}"}
     return {"provider": provider, "state": "ready", "detail": f"authorized {tok.get('authorized_at', '')}".strip(),
             "scope": tok.get("scope")}
 
@@ -158,42 +163,79 @@ def _gmail_bodies(payload: dict) -> tuple[str, str]:
     return "\n".join(text), "\n".join(html)
 
 
+def selection(cfg: dict, provider: str) -> dict:
+    """Which mail the connector may read (D-18). By default only explicitly selected Gmail labels / Outlook folders;
+    searching the whole mailbox needs an explicit opt-in (gmail.search_all_mail: true)."""
+    sc = (cfg.get("sources") or {}).get(provider, {}) or {}
+    if provider == "gmail":
+        labels = [str(x).strip() for x in sc.get("labels") or [] if str(x).strip()]
+        return {"labels": labels, "all": bool(sc.get("search_all_mail")), "ok": bool(labels) or bool(sc.get("search_all_mail"))}
+    folders = [str(x).strip() for x in sc.get("folders") or [] if str(x).strip()]
+    return {"folders": folders, "ok": bool(folders)}
+
+
 def gmail_query(cfg: dict, since: datetime) -> str:
+    """Search query for whole-mailbox mode (opt-in). Label mode lists by label id and only adds the time bound."""
     g = cfg["sources"].get("gmail", {})
-    labels = g.get("labels") or []
-    label_q = ("(" + " OR ".join(f'label:"{lb}"' for lb in labels) + ") ") if labels else ""
-    return f"{label_q}{g.get('query') or DEFAULT_GMAIL_QUERY} after:{int(since.replace(tzinfo=timezone.utc).timestamp())}"
+    return f"{g.get('query') or DEFAULT_GMAIL_QUERY} after:{int(since.replace(tzinfo=timezone.utc).timestamp())}"
 
 
-def gmail_fetch(ctx, since: datetime, processed: set[str], limit: int) -> list[dict]:
-    q = gmail_query(ctx.cfg, since)
-    ids, page = [], None
-    while len(ids) < limit:
-        params = {"q": q, "maxResults": min(100, limit)}
-        if page:
-            params["pageToken"] = page
-        data = _get(ctx, "gmail", f"{GMAIL_API}/messages?{urlencode(params)}")
-        ids += [m["id"] for m in data.get("messages") or [] if m["id"] not in processed]
-        page = data.get("nextPageToken")
-        if not page:
-            break
-    out = []
-    for mid in ids[:limit]:
-        m = _get(ctx, "gmail", f"{GMAIL_API}/messages/{quote(mid)}?format=full")
-        headers = {h["name"].lower(): h["value"] for h in (m.get("payload") or {}).get("headers") or []}
-        text, html = _gmail_bodies(m.get("payload") or {})
-        try:
-            date = parsedate_to_datetime(headers["date"]).astimezone(timezone.utc).replace(tzinfo=None) if headers.get("date") else None
-        except (TypeError, ValueError):
-            date = None
-        if date is None and m.get("internalDate"):
-            date = datetime.fromtimestamp(int(m["internalDate"]) / 1000, tz=timezone.utc).replace(tzinfo=None)
-        out.append({"id": mid, "ref": f"gmail:{mid}", "subject": headers.get("subject", ""), "sender": headers.get("from"),
-                    "date": date, "text": text, "html": html, "web_url": f"https://mail.google.com/mail/u/0/#all/{mid}"})
-    return out
+def _gmail_label_ids(ctx, names: list[str]) -> dict[str, str]:
+    data = _get(ctx, "gmail", f"{GMAIL_API}/labels")
+    by_name = {lb["name"].lower(): lb["id"] for lb in data.get("labels") or []}
+    missing = [n for n in names if n.lower() not in by_name]
+    if missing:
+        raise ValueError(f"gmail label(s) not found: {', '.join(missing)} (python -m radar.cli email-labels gmail)")
+    return {n: by_name[n.lower()] for n in names}
 
 
-# ---------------------------------------------------------------- Outlook (Microsoft Graph)
+def gmail_list_ids(ctx, since: datetime, max_ids: int) -> tuple[list[dict], bool]:
+    """All message ids in scope received after `since`, newest first. -> (items, truncated)."""
+    sel = selection(ctx.cfg, "gmail")
+    after = int(since.replace(tzinfo=timezone.utc).timestamp())
+    queries = ([{"labelIds": lid, "q": f"after:{after}" + (f" {ctx.cfg['sources']['gmail'].get('query')}"
+                                                          if ctx.cfg["sources"]["gmail"].get("query") else "")}
+                for lid in _gmail_label_ids(ctx, sel["labels"]).values()] if sel["labels"]
+               else [{"q": gmail_query(ctx.cfg, since)}])
+    seen: dict[str, dict] = {}
+    truncated = False
+    for base in queries:  # one listing per label: Gmail ANDs multiple labelIds, the user means OR
+        page = None
+        while True:
+            params = {**base, "maxResults": 500}
+            if page:
+                params["pageToken"] = page
+            data = _get(ctx, "gmail", f"{GMAIL_API}/messages?{urlencode(params)}")
+            for m in data.get("messages") or []:
+                seen.setdefault(m["id"], {"id": m["id"]})
+            page = data.get("nextPageToken")
+            if not page:
+                break
+            if len(seen) >= max_ids:
+                truncated = True
+                break
+    # Gmail message ids grow with time: newest first
+    items = sorted(seen.values(), key=lambda i: int(i["id"], 16) if re.fullmatch(r"[0-9a-f]+", i["id"]) else 0, reverse=True)
+    return items[:max_ids], truncated or len(items) > max_ids
+
+
+def _ms_to_dt(ms) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc).replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return None
+
+
+def gmail_get(ctx, mid: str) -> dict:
+    m = _get(ctx, "gmail", f"{GMAIL_API}/messages/{quote(mid)}?format=full")
+    headers = {h["name"].lower(): h["value"] for h in (m.get("payload") or {}).get("headers") or []}
+    text, html = _gmail_bodies(m.get("payload") or {})
+    # internalDate = when Gmail received the message (provider timestamp). The Date header is set by the
+    # sender and can be anything, so it is never used for sync or freshness.
+    return {"id": mid, "ref": f"gmail:{mid}", "subject": headers.get("subject", ""), "sender": headers.get("from"),
+            "date": _ms_to_dt(m.get("internalDate")), "text": text, "html": html,
+            "web_url": f"https://mail.google.com/mail/u/0/#all/{mid}"}
+
 
 WELL_KNOWN_FOLDERS = {"inbox", "junkemail", "archive", "sentitems", "deleteditems", "drafts"}
 
@@ -204,48 +246,73 @@ def _graph_folder_id(ctx, name: str) -> str:
     data = _get(ctx, "outlook", f"{GRAPH_API}/mailFolders?{urlencode({'$filter': f'displayName eq {chr(39)}{name}{chr(39)}', '$top': 5})}")
     vals = data.get("value") or []
     if not vals:
-        raise ValueError(f"outlook folder not found: {name}")
+        raise ValueError(f"outlook folder not found: {name} (python -m radar.cli email-labels outlook)")
     return vals[0]["id"]
 
 
-def outlook_fetch(ctx, since: datetime, processed: set[str], limit: int) -> list[dict]:
-    o = ctx.cfg["sources"].get("outlook", {})
-    out = []
+def _graph_dt(v) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).astimezone(timezone.utc).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def outlook_list_ids(ctx, since: datetime, max_ids: int) -> tuple[list[dict], bool]:
+    """Ids and received times across all selected folders, newest first (one backlog for all folders)."""
     iso = since.replace(microsecond=0).isoformat() + "Z"
-    for folder in o.get("folders") or ["inbox"]:
+    items, truncated = [], False
+    for folder in selection(ctx.cfg, "outlook")["folders"]:
         fid = _graph_folder_id(ctx, folder)
         url = (f"{GRAPH_API}/mailFolders/{quote(fid)}/messages?" + urlencode({
-            "$filter": f"receivedDateTime ge {iso}", "$orderby": "receivedDateTime asc", "$top": 50,
-            "$select": "id,internetMessageId,subject,from,receivedDateTime,body,webLink"}))
-        while url and len(out) < limit:
+            "$filter": f"receivedDateTime ge {iso}", "$orderby": "receivedDateTime desc", "$top": 100,
+            "$select": "id,receivedDateTime"}))
+        n = 0
+        while url:
             data = _get(ctx, "outlook", url)
             for m in data.get("value") or []:
-                if m["id"] in processed:
-                    continue
-                body = m.get("body") or {}
-                is_html = (body.get("contentType") or "").lower() == "html"
-                frm = (m.get("from") or {}).get("emailAddress") or {}
-                sender = f"{frm.get('name', '')} <{frm.get('address', '')}>".strip() if frm else None
-                try:
-                    date = datetime.fromisoformat(m["receivedDateTime"].replace("Z", "+00:00")).astimezone(timezone.utc).replace(tzinfo=None)
-                except (KeyError, ValueError):
-                    date = None
-                out.append({"id": m["id"], "ref": f"outlook:{m.get('internetMessageId') or m['id']}", "subject": m.get("subject") or "",
-                            "sender": sender, "date": date, "text": "" if is_html else body.get("content", ""),
-                            "html": body.get("content", "") if is_html else "", "web_url": m.get("webLink")})
-                if len(out) >= limit:
-                    break
+                items.append({"id": m["id"], "received_at": m.get("receivedDateTime"), "folder": folder})
+                n += 1
             url = data.get("@odata.nextLink")
-    return out
+            if url and n >= max_ids:
+                truncated = True
+                break
+    uniq = {i["id"]: i for i in items}.values()
+    out = sorted(uniq, key=lambda i: i.get("received_at") or "", reverse=True)
+    return out[:max_ids], truncated or len(out) > max_ids
 
 
-@tool("mail.fetch_new", category="mail", description="Fetch new messages from a read-only mailbox connector", log_calls=True)
-def mail_fetch_new(ctx, provider: str, since_iso: str, processed_ids: list[str], limit: int = 200) -> list[dict]:
-    """Messages received since `since_iso` that are not in processed_ids. Content stays in memory: the agent
-    keeps only jobs from relevant emails plus message ids for incremental sync."""
-    since = datetime.fromisoformat(since_iso)
-    fn = gmail_fetch if provider == "gmail" else outlook_fetch
-    return fn(ctx, since, set(processed_ids), int(limit))
+def outlook_get(ctx, mid: str) -> dict:
+    m = _get(ctx, "outlook", f"{GRAPH_API}/messages/{quote(mid)}?" + urlencode(
+        {"$select": "id,internetMessageId,subject,from,receivedDateTime,body,webLink"}))
+    body = m.get("body") or {}
+    is_html = (body.get("contentType") or "").lower() == "html"
+    frm = (m.get("from") or {}).get("emailAddress") or {}
+    sender = f"{frm.get('name', '')} <{frm.get('address', '')}>".strip() if frm else None
+    return {"id": m["id"], "ref": f"outlook:{m.get('internetMessageId') or m['id']}", "subject": m.get("subject") or "",
+            "sender": sender, "date": _graph_dt(m.get("receivedDateTime")), "text": "" if is_html else body.get("content", ""),
+            "html": body.get("content", "") if is_html else "", "web_url": m.get("webLink")}
+
+
+@tool("mail.list_ids", category="mail", description="List message ids in the selected labels/folders since a time (read-only)", log_calls=True)
+def mail_list_ids(ctx, provider: str, since_iso: str, max_ids: int = 5000) -> dict:
+    """-> {"items": [{"id", "received_at"?, "folder"?}], "truncated": bool}, newest first. Ids only: no content."""
+    fn = gmail_list_ids if provider == "gmail" else outlook_list_ids
+    items, truncated = fn(ctx, datetime.fromisoformat(since_iso), int(max_ids))
+    return {"items": items, "truncated": truncated}
+
+
+@tool("mail.get_message", category="mail", description="Read one message (read-only)", log_calls=False)
+def mail_get_message(ctx, provider: str, message_id: str) -> dict:
+    """Content stays in memory; not logged (log_calls=False keeps subjects and bodies out of telemetry)."""
+    return (gmail_get if provider == "gmail" else outlook_get)(ctx, message_id)
+
+
+@tool("mail.list_labels", category="mail", description="List Gmail labels / Outlook folders (names only)", log_calls=False)
+def mail_list_labels(ctx, provider: str) -> list[str]:
+    if provider == "gmail":
+        return sorted(lb["name"] for lb in _get(ctx, "gmail", f"{GMAIL_API}/labels").get("labels") or [])
+    data = _get(ctx, "outlook", f"{GRAPH_API}/mailFolders?{urlencode({'$top': 100, '$select': 'displayName'})}")
+    return sorted(f["displayName"] for f in data.get("value") or [])
 
 
 # ---------------------------------------------------------------- interactive authorization (CLI only)

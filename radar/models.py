@@ -228,6 +228,8 @@ class Job(Base):
     content_hash: Mapped[str] = mapped_column(String(64))
     dup_group: Mapped[str | None] = mapped_column(String(64), index=True)
     is_primary: Mapped[bool] = mapped_column(Boolean, default=True)  # False for duplicates of another job
+    # ambiguous matches (D-16): job ids this listing may duplicate; it stays visible, labelled "possible duplicate"
+    dup_candidates: Mapped[list] = mapped_column(JSON, default=list)
     reposted_from_id: Mapped[int | None] = mapped_column(Integer)
     # sponsorship (job level; separate from employer history)
     sponsorship_status: Mapped[str] = mapped_column(String(30), default="unknown")
@@ -249,10 +251,14 @@ class Job(Base):
     scored_at: Mapped[datetime | None] = mapped_column(DateTime)  # freshness decays: periodic rescoring
     match_basis: Mapped[str | None] = mapped_column(String(20))  # resume | template
     # availability is separate from verification: was the opening itself confirmed, and how?
-    availability: Mapped[str] = mapped_column(String(20), default="unchecked")  # live_ats|link_live|link_blocked|dead|unchecked
+    # open_confirmed | link_accessible | unknown | closed (D-17); availability_note says why
+    availability: Mapped[str] = mapped_column(String(20), default="unknown")
+    availability_note: Mapped[str | None] = mapped_column(String(300))
     availability_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     link_http_status: Mapped[int | None] = mapped_column(Integer)
-    c2c_status: Mapped[str | None] = mapped_column(String(20))  # confirmed | excluded | unconfirmed (contract track)
+    c2c_status: Mapped[str | None] = mapped_column(String(20))  # confirmed|conditional|excluded|unknown (contract track)
+    c2c_evidence: Mapped[list] = mapped_column(JSON, default=list)  # exact text the C2C status is based on (D-19)
+    c2c_condition: Mapped[str | None] = mapped_column(String(200))  # e.g. "approved vendors only"
     message_ref: Mapped[str | None] = mapped_column(String(300))  # original email reference (provider:id)
 
 

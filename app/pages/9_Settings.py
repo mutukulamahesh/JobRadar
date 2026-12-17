@@ -234,3 +234,15 @@ with tabs[7]:
 
     st.markdown("**Email connectors** (read-only; see docs/EMAIL_SETUP.md):")
     st.table({p: [mail_status(None, p)["state"].replace("_", " "), mail_status(None, p)["detail"]] for p in ("gmail", "outlook")})
+    st.caption("Safe default: the radar reads only the labels/folders you list here (e.g. a Gmail filter that labels "
+               "job alerts and recruiter mail as `Jobs`). `python -m radar.cli email-labels gmail` lists your labels; "
+               "`python -m radar.cli email-preview gmail` shows what would be imported, without saving anything.")
+    gsrc, osrc = cfg["sources"].get("gmail", {}), cfg["sources"].get("outlook", {})
+    m1, m2 = st.columns(2)
+    glabels = m1.text_input("Gmail labels to read (comma separated)", ", ".join(gsrc.get("labels") or []))
+    gall = m1.checkbox("Search my whole Gmail with the job query instead (not recommended)", bool(gsrc.get("search_all_mail")))
+    ofolders = m2.text_input("Outlook folders to read (comma separated)", ", ".join(osrc.get("folders") or []))
+    if st.button("Save mailbox selection"):
+        save_override({"sources": {"gmail": {"labels": [x.strip() for x in glabels.split(",") if x.strip()], "search_all_mail": gall},
+                                   "outlook": {"folders": [x.strip() for x in ofolders.split(",") if x.strip()]}}})
+        st.success("Saved.")
