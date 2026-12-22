@@ -57,13 +57,14 @@ def draft_inputs(application_id: int, cfg: dict) -> dict:
         r = s.get(Resume, rid) if rid else None
         if r is None or r.active is False:
             raise DraftRefused("no active resume selected for this job")
-        rec = recipient(job, cfg, own_addresses(cfg, s))
+        rec = recipient(job, cfg, own_addresses(cfg, s), app)
         if rec["channel"] == "portal":
             raise DraftRefused(rec["reason"])
         matched = sorted(set(job.skills or []) & set(r.skills or []))
-        return {"job": {"title": job.title, "track": job.track, "arrangement": job.arrangement, "c2c_status": job.c2c_status,
-                        "sponsorship_status": job.sponsorship_status, "workplace": job.workplace, "is_dfw": job.is_dfw,
-                        "mail_meta": dict(job.mail_meta or {}), "matched": matched},
+        return {"job": {"id": job.id, "title": job.title, "track": job.track, "arrangement": job.arrangement,
+                        "c2c_status": job.c2c_status, "sponsorship_status": job.sponsorship_status, "workplace": job.workplace,
+                        "is_dfw": job.is_dfw, "mail_meta": dict(job.mail_meta or {}), "matched": matched,
+                        "confirmed_title": app.confirmed_title},
                 "resume": {"id": r.id, "label": r.label or r.filename, "skills": list(r.skills or [])},
                 "recipient": rec}
 
@@ -79,12 +80,12 @@ def draft_outreach(state: OutreachState) -> dict:
         d = OutreachDraft(application_id=state["application_id"], channel=state.get("channel", "email"), body=out["body"],
                           status="pending_approval", thread_id=state.get("thread_id") or thread_id(state["application_id"], state.get("channel", "email")),
                           method="compose_v1", subject=out["subject"], recipient=f["recipient"].get("email"),
-                          resume_id=f["resume"]["id"], checks=checks)
+                          resume_id=f["resume"]["id"], checks=checks, attach_resume=bool(out["attach_resume"]))
         s.add(d)
         app = s.get(Application, state["application_id"])
         app.subject, app.recipient_email = out["subject"], f["recipient"].get("email")
         app.recipient_name, app.recipient_source = f["recipient"].get("name"), f["recipient"].get("source")
-        app.resume_id = app.resume_id or f["resume"]["id"]
+        # app.resume_id stays as is: it records only *your* choice (the draft keeps the resume it used)
         s.flush()
         return {"draft_id": d.id, "draft_text": out["body"]}
 

@@ -78,10 +78,19 @@ def clean_subject(subject: str) -> str:
         if s2 == s:
             break
         s = s2
-    s = re.split(r"\s+[-–|@]\s+|\s+\bat\b\s+|\s+\bin\b\s+(?=[A-Z])|\s+\[\d+ updates?\]", s)[0]
-    return s.strip(" -:|") or subject
+    parts = re.split(r"\s+([-–|@])\s+|\s+\bat\b\s+|\s+\bin\b\s+(?=[A-Z])|\s+\[\d+ updates?\]", s)
+    first = parts[0]
+    # "Software Developer – Expert / SDET- Software Developer Engineer Test": the testing role is after the dash
+    if len(parts) >= 3 and parts[1] in ("-", "–") and not QA_WORD.search(first) and parts[2] and QA_WORD.search(parts[2]):
+        piece = re.split(r"\s+\bin\b\s+(?=[A-Z])|\s+(?:at|for)\s+", parts[2])[0]
+        cut = [x for x in re.split(r"(?<=\w)-\s+", piece) if x.strip()]
+        keep = next((x for x in cut if QA_WORD.search(x)), piece)
+        idx = cut.index(keep) if keep in cut else 0
+        first = f"{first} – {'- '.join(cut[:idx + 1]) if cut else piece}"
+    return first.strip(" -:|") or subject
 
 
+QA_WORD = re.compile(r"\b(sdet|qa|qe|quality|test(?:er|ing)?|automation)\b", re.I)
 TITLE_HEAD = re.compile(r"(?im)^\s*(?:job\s*title|position(?:\s*title)?|role|title|requirement|topic)\s*[:\-]\s*(.+)$")
 SEPARATOR = re.compile(r"(?m)^\s*(?:[-=_*~#]{5,}.*|(?:requirement|req|job|position|role|opening)\s*#?\s*\d+\s*[:.)\-].*)$", re.I)
 CLIENT = re.compile(r"(?im)^\s*(?:end\s+)?client\s*[:\-]\s*(.+)$")
@@ -92,14 +101,63 @@ DIGEST_SUMMARY = re.compile(r"topic summary|\[\d+ updates?\]", re.I)
 DIGEST_FOOTER = re.compile(r"you received this (?:digest|message) because|to unsubscribe from this group|"
                            r"view this (?:digest|message) (?:at|online)", re.I)
 FREE_MAIL = re.compile(r"gmail|yahoo|outlook|hotmail|googlegroups|icloud|aol|proton", re.I)
+# Job boards, application relays and bulk-mail services: they carry a recruiter's email but are not the employer
+# or the vendor, so their domain never names a company (Dice private email, SimpleApply, TheLadders, ...).
+RELAY_DOMAINS = ("dice.com", "simpleapply.ai", "theladders.com", "googlegroups.com", "linkedin.com", "indeed.com",
+                 "indeedemail.com", "indeedmail.com", "ziprecruiter.com", "glassdoor.com", "monster.com", "careerbuilder.com",
+                 "jobdiva.com", "ceipal.com", "ceipalmm.com", "bullhornmail.com", "sendgrid.net", "mailchimpapp.net",
+                 "mcsv.net", "hubspotemail.net", "mktomail.com", "exacttarget.com", "mailgun.org", "amazonses.com",
+                 "smartrecruiters.com", "greenhouse.io", "lever.co", "myworkday.com", "icims.com", "jobvite.com",
+                 "workablemail.com", "recruitee.com", "breezy.hr", "beehiiv.com", "jobs2web.com",
+                 "successfactors.com", "successfactors.eu", "talent.icims.com", "taleo.net", "oraclecloud.com")
+_SLD = {"co", "com", "net", "org", "ac", "gov", "edu"}
+
+
+def registrable(domain: str) -> str:
+    """'applications.simpleapply.ai' -> 'simpleapply.ai'; 'mail.vendor.co.in' -> 'vendor.co.in'."""
+    labels = [x for x in (domain or "").lower().strip(".").split(".") if x]
+    if len(labels) >= 3 and labels[-2] == "example" and labels[-1] in ("com", "net", "org"):
+        return ".".join(labels[-3:])  # RFC 2606 test domains: "vendor.example.com" stands for "vendor.com"
+    if len(labels) >= 3 and labels[-2] in _SLD and len(labels[-1]) == 2:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def is_relay(domain: str) -> bool:
+    d = (domain or "").lower()
+    return any(d == r or d.endswith("." + r) for r in RELAY_DOMAINS)
+
+
+def company_label(domain: str) -> str | None:
+    """Vendor name from a business email domain (its registrable name), or None for free mail and relays."""
+    d = (domain or "").lower()
+    if not d or FREE_MAIL.search(d) or is_relay(d):
+        return None
+    return registrable(d).split(".")[0].title()
 
 
 def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").lower()).strip()
 
 
+ROLE_NOUN = re.compile(r"\b(engineer|tester|lead|architect|sdet|manager|developer|analyst|consultant|specialist|"
+                       r"director|scientist|administrator|programmer)s?\b", re.I)
+
+
+def _title_value(section: str, m: re.Match) -> str:
+    """The heading value; a value without a role noun continues on the next short line
+    ("Title: Agentic" / "AI QA Engineer" -> "Agentic AI QA Engineer")."""
+    v = m.group(1).strip()
+    if not ROLE_NOUN.search(v):
+        rest = section[m.end():].lstrip("\r\n")
+        nxt = rest.split("\n", 1)[0].strip()
+        if nxt and len(nxt) <= 60 and ROLE_NOUN.search(nxt) and ":" not in nxt:
+            v = f"{v} {nxt}"
+    return v
+
+
 def _title_of(section: str) -> str | None:
-    heads = [(m.group(0).split(":")[0].strip().lower(), m.group(1).strip()) for m in TITLE_HEAD.finditer(section)]
+    heads = [(m.group(0).split(":")[0].strip().lower(), _title_value(section, m)) for m in TITLE_HEAD.finditer(section)]
     for pref in ("job title", "position", "role", "title", "requirement", "topic"):
         for k, v in heads:
             if k.startswith(pref) and v:
@@ -156,14 +214,24 @@ def _signature(body: str) -> str:
     return m.group(0).strip() if m else ""
 
 
+UNKNOWN_COMPANY = "Unknown (recruiter email)"
+
+
 def _vendor_company(*texts: str | None) -> str:
-    """First business email domain in sender / section / body (free-mail and group domains skipped)."""
+    """First business email domain in reply-to / sender / section / body; free mail, job-board relays and
+    bulk-mail services are skipped. Nothing found -> "Unknown (recruiter email)" (never guessed)."""
     for t in texts:
         for em in P_EMAIL.finditer(t or ""):
-            domain = em.group(0).split("@")[1].lower()
-            if not FREE_MAIL.search(domain):
-                return domain.split(".")[0].title()
-    return "Unknown (recruiter email)"
+            label = company_label(em.group(0).split("@")[1])
+            if label:
+                return label
+    return UNKNOWN_COMPANY
+
+
+def legacy_company_label(domain: str) -> str:
+    """How company names were derived before relays were recognized (first domain label): used to tell a
+    domain-derived name ("User" from user.dice.com) from one read in the email ("Client: ...")."""
+    return (domain or "").lower().split(".")[0].title()
 
 
 GENERIC_LABEL = re.compile(r"^(?:view|see|apply|apply now|easy apply|view job|view details|more|learn more|details|"
@@ -196,7 +264,7 @@ def alert_links(html: str, *, sender: str | None, date, ref: str | None) -> list
 
 
 def parse_message(*, subject: str, sender: str | None, date: datetime | None, text: str, html: str = "",
-                  ref: str | None = None) -> list[dict]:
+                  ref: str | None = None, reply_to: str | None = None) -> list[dict]:
     """-> postings: {external_id, title, description, apply_url, company, location, sender, posted_at, kind, message_ref}"""
     body = email_body_text(text, html)
     # 1. alert digests: one posting per distinct job (D-14: identity from the job id in the link, e.g. Indeed jk)
@@ -217,7 +285,7 @@ def parse_message(*, subject: str, sender: str | None, date: datetime | None, te
             desc = sec.strip() + (f"\n\n{sig}" if sig and sig not in sec else "")
             out.append({"external_id": hashlib.sha256(_norm(f"{subject}|{sec}").encode()).hexdigest()[:20], "title": title,
                         "description": desc, "apply_url": first_application_link(sec),
-                        "company": (client.group(1).strip()[:120] if client else None) or _vendor_company(sec_sender, sec, body),
+                        "company": (client.group(1).strip()[:120] if client else None) or _vendor_company(reply_to if not frm else None, sec_sender, sec, body),
                         "location": loc.group(1).strip()[:200] if loc else None, "sender": sec_sender, "posted_at": date,
                         "kind": "requirement_multi", "message_ref": ref})
         return out
@@ -226,6 +294,6 @@ def parse_message(*, subject: str, sender: str | None, date: datetime | None, te
     client, loc = CLIENT.search(body), LOCATION.search(body)
     return [{"external_id": hashlib.sha256(_norm(f"{subject}|{body}").encode()).hexdigest()[:20], "title": title,
              "description": f"{subject}\n{body}".strip(), "apply_url": first_application_link(body),
-             "company": (client.group(1).strip()[:120] if client else None) or _vendor_company(sender, body),
+             "company": (client.group(1).strip()[:120] if client else None) or _vendor_company(reply_to, sender, body),
              "location": loc.group(1).strip()[:200] if loc else None, "sender": sender, "posted_at": date,
              "kind": "requirement", "message_ref": ref}]

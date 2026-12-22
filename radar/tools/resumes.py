@@ -91,41 +91,61 @@ def score_resume(job: dict, resume: dict, cfg: dict) -> dict:
 
 
 def select(job: dict, resumes: list[dict], cfg: dict) -> dict:
-    """-> {resume_id, score, confidence, recommendation, reason, matched, missing, ranked}"""
+    """-> {resume_id, score, confidence, recommendation, reason, matched, missing, ranked}
+
+    recommendation:
+      auto       the right resume: same role family, compatible level, clearly ahead of any other
+      ambiguous  two or more compatible resumes within 0.05: you choose (manual review)
+      weak_fit   only a related role family, or a level two or more steps away (manual review)
+      manual     the posting names (almost) no skills, or the score is below the auto threshold: please confirm
+      missing    no resume of a compatible role family, or none scores above the minimum (Resume missing).
+                 Strong skill overlap alone never makes an incompatible resume the choice.
+    Thresholds come from config (min_resume_score / auto_resume_score) and are not tuned to raise the Ready count."""
     acfg = cfg.get("application") or {}
     lo, hi = float(acfg.get("min_resume_score", 0.35)), float(acfg.get("auto_resume_score", 0.55))
     jf, jl = job_family(job["title"], job.get("qa_class")), job_seniority(job["title"], job.get("description_text") or "")
+    n_skills = len(job.get("skills") or [])
     if not resumes:
         return {"resume_id": None, "score": None, "confidence": None, "recommendation": "missing", "matched": [],
                 "missing": sorted(job.get("skills") or []), "ranked": [],
                 "reason": f"no active resume uploaded (this job wants a {RESUME_FAMILIES[jf]} resume, {jl} level)"}
     ranked = sorted((score_resume(job, r, cfg) for r in resumes), key=lambda x: x["total"], reverse=True)
-    best = ranked[0]
-    margin = best["total"] - (ranked[1]["total"] if len(ranked) > 1 else 0.0)
-    why = (f"{best['label']}: {len(best['matched'])}/{len(job.get('skills') or [])} job skills"
-           + (f" ({', '.join(best['matched'][:5])})" if best["matched"] else "")
-           + f"; role {RESUME_FAMILIES[best['job_family']]} (fit {best['family_fit']:.2f}); job level {best['job_seniority']}"
-           f" (fit {best['seniority_fit']:.2f})")
+
+    def why(x: dict) -> str:
+        return (f"{x['label']}: {len(x['matched'])}/{n_skills} job skills"
+                + (f" ({', '.join(x['matched'][:5])})" if x["matched"] else "")
+                + f"; role {RESUME_FAMILIES[x['job_family']]} (fit {x['family_fit']:.2f}); job level {x['job_seniority']}"
+                  f" (fit {x['seniority_fit']:.2f})")
+
+    def out(x: dict | None, conf: str | None, rec: str, reason: str) -> dict:
+        ref = x or ranked[0]
+        return {"resume_id": x["resume_id"] if x else None, "score": ref["total"], "confidence": conf, "recommendation": rec,
+                "matched": ref["matched"], "missing": ref["missing"], "ranked": ranked, "reason": reason}
+
+    compatible = [x for x in ranked if x["family_fit"] >= 0.5]
+    if not compatible:
+        c = ranked[0]
+        return out(None, "low", "missing",
+                   f"no {RESUME_FAMILIES[jf]} resume: the closest is {c['label']} ({len(c['matched'])}/{n_skills} job skills) "
+                   f"but its role does not fit (fit {c['family_fit']:.2f}). Upload a {RESUME_FAMILIES[jf]} resume.")
+    best = compatible[0]
     if best["total"] < lo:
-        return {"resume_id": None, "score": best["total"], "confidence": "low", "recommendation": "missing",
-                "matched": best["matched"], "missing": best["missing"], "ranked": ranked,
-                "reason": f"no resume fits well enough (best {best['total']:.2f} < {lo:.2f}): {why}. "
-                          f"Upload a {RESUME_FAMILIES[jf]} resume."}
-    if len(job.get("skills") or []) < 2:
-        why += "; the posting lists no skills to compare: please confirm"
-        conf, rec = "low", "manual"
-    elif best["total"] >= hi and margin >= 0.05 and best["family_fit"] == 1.0:
-        conf, rec = "high", "auto"
-    elif best["total"] >= hi and best["family_fit"] == 1.0:
-        conf, rec = "medium", "manual"
-        why += f"; close to {ranked[1]['label']} ({ranked[1]['total']:.2f}): please confirm"
-    elif best["total"] >= hi:
-        conf, rec = "medium", "manual"
-        why += f"; no {RESUME_FAMILIES[jf]} resume uploaded: please confirm this one or upload one"
-    else:
-        conf, rec = ("medium" if best["family_fit"] >= 0.5 else "low"), "manual"
-    return {"resume_id": best["resume_id"], "score": best["total"], "confidence": conf, "recommendation": rec,
-            "matched": best["matched"], "missing": best["missing"], "ranked": ranked, "reason": why}
+        return out(None, "low", "missing", f"no resume fits well enough (best {best['total']:.2f} < {lo:.2f}): {why(best)}. "
+                                          f"Upload a {RESUME_FAMILIES[jf]} resume.")
+    close = [x for x in compatible[1:] if best["total"] - x["total"] < 0.05]
+    if n_skills < 2:
+        return out(best, "low", "manual", why(best) + "; the posting lists no skills to compare: please confirm")
+    if close:
+        names = ", ".join(f"{x['label']} ({x['total']:.2f})" for x in close[:2])
+        return out(best, "medium", "ambiguous", why(best) + f"; about as good: {names}")
+    if best["family_fit"] < 1.0:
+        return out(best, "medium", "weak_fit", why(best) + f"; only a related role: upload a {RESUME_FAMILIES[jf]} resume "
+                                                          "or confirm this one")
+    if best["seniority_fit"] <= 0.35:
+        return out(best, "medium", "weak_fit", why(best) + "; level differs by two or more steps: confirm or upload one")
+    if best["total"] >= hi and best["seniority_fit"] >= 0.7:
+        return out(best, "high", "auto", why(best))
+    return out(best, "medium", "manual", why(best) + f"; score below the auto threshold ({hi:.2f}): please confirm")
 
 
 def resume_text(name: str, data: bytes) -> str:

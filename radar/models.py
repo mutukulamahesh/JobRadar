@@ -354,6 +354,7 @@ class Application(Base):
     response_note: Mapped[str | None] = mapped_column(Text)
     responded_at: Mapped[datetime | None] = mapped_column(DateTime)
     interview_at: Mapped[datetime | None] = mapped_column(DateTime)
+    confirmed_title: Mapped[str | None] = mapped_column(String(300))  # job title you confirmed for the email
 
 
 class ApplicationEvent(Base):
@@ -381,6 +382,7 @@ class OutreachDraft(Base):
     recipient: Mapped[str | None] = mapped_column(String(200))
     resume_id: Mapped[int | None] = mapped_column(Integer)
     checks: Mapped[dict] = mapped_column(JSON, default=dict)  # composer quality/safety checks
+    attach_resume: Mapped[bool] = mapped_column(Boolean, default=True)  # False: C2C clarification first
 
 
 class NotificationLog(Base):

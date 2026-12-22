@@ -404,6 +404,8 @@ P_W2 = re.compile(r"\bw-?2\b", re.I)
 P_1099 = re.compile(r"(?<![$#\d.,/-])(?<!id )(?<!id: )(?<!no\. )\b1099\b(?![\d,.]\d|-\d|\s*(?:sq|ft|units?)\b)", re.I)
 P_CONTRACT = re.compile(r"\b(?:contract(?:or|ual)?|consult(?:ant|ing) (?:role|position|engagement)|freelance|temporary|temp role|hourly)\b", re.I)
 P_FULLTIME = re.compile(r"\b(?:full[- ]?time|fte|permanent|perm role|direct hire)\b", re.I)
+# "Full-time • temp (12 months)", "Full time contract": full-time hours on a contract, not a permanent role
+P_FT_HOURS_CONTRACT = re.compile(r"\bfull[- ]?time\s*(?:[•·,\-]|\()?\s*(?:temp(?:orary)?|contract(?:or)?|consult\w*)\b", re.I)
 P_DURATION = re.compile(r"(\d{1,2})\s*\+?\s*(?:(?:-|–|to)\s*(\d{1,2})\s*\+?\s*)?(months?|mos?\.?|mo|years?|yrs?)\b(?![- ]?(?:of\s+)?(?:experience|exp))", re.I)
 P_LONG_TERM = re.compile(r"\blong[- ]term\b", re.I)
 P_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -538,7 +540,11 @@ def classify_arrangement_full(text: str, employment_type: str | None = None) -> 
     is_contract_type = bool(re.search(r"contract|temporary|freelance|consult", et))
     if P_CONTRACT.search(t) or is_contract_type:
         found.append("contract")
-    if P_FULLTIME.search(t) or re.search(r"full", et):
+    if P_FT_HOURS_CONTRACT.search(t) or P_FT_HOURS_CONTRACT.search(et):
+        if "contract" not in found:
+            found.append("contract")
+        is_contract_type = True
+    elif P_FULLTIME.search(t) or re.search(r"full", et):
         found.append("fulltime")
     if "c2c" in found:
         arr = "c2c"

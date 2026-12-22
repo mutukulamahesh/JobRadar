@@ -20,9 +20,17 @@ from functools import lru_cache
 
 P_EMAIL = re.compile(r"[\w.+'-]+@([\w-]+(?:\.[\w-]+)+)", re.I)
 P_IDENTITY_LINE = re.compile(
-    r"^\s*(?:[*>\-•]\s*)?(?:(?:end\s+|prime\s+)?(?:vendor|client|employer|company|implementation partner|partner|"
+    r"^\s*(?:[*>\-•]\s*)?(?:(?:end\s+|prime\s+|staffing\s+|sub[- ]?|tier[- ]?[12]\s+)?(?:vendor|client|employer|company|"
+    r"implementation partner|partner|supplier|staffing (?:firm|agency|partner)|"
     r"organi[sz]ation)\s*(?:name)?\s*[:\-–]|from\s*:|sent by\s*:|reply-to\s*:|on behalf of\b|greetings from\b|"
     r"(?:i am|i'm|this is)\b.{0,40}\bfrom\b).{0,200}$", re.I | re.M)
+# the employer / vendor role stated in a sentence: "through our vendor X", "X is the prime vendor", "on behalf of X"
+ROLE_WORDS = r"(?:prime\s+|staffing\s+|implementation\s+|sub[- ]?)?(?:vendor|partner|supplier|employer|staffing (?:firm|agency))"
+P_ROLE_BEFORE = re.compile(rf"(?:\b{ROLE_WORDS}\s*(?:is|:|-|–|,)?\s*(?:our\s+)?|\b(?:through|via|on behalf of|representing|employed by|"
+                           rf"hired by|payroll(?: of| with)?)\s+(?:our\s+|the\s+)?(?:{ROLE_WORDS}\s+)?|"
+                           rf"\bwith\s+(?:our\s+|the\s+)?{ROLE_WORDS}\s+)$", re.I)
+P_ROLE_AFTER = re.compile(rf"^\s*(?:llc|inc\.?|corp\.?)?\s*(?:\(|,)?\s*(?:is|are|will be|as)\s+(?:the|our|a|an)?\s*{ROLE_WORDS}\b"
+                          rf"|^\s*\((?:the\s+)?{ROLE_WORDS}\)", re.I)
 P_SIGNOFF = re.compile(r"^\s*(?:thanks|thank you|regards|best regards|warm regards|sincerely|best|cheers)\b[\s,!.]*$", re.I | re.M)
 
 
@@ -112,6 +120,12 @@ def check(job: dict, cfg: dict) -> ExclusionResult:
         m = rx.search(ident["signature"])
         if m:
             return ExclusionResult("excluded", f"{name}: “{m.group(0)}” in the email signature", name)
+        desc = job.get("description_text") or ""
+        for m in rx.finditer(desc):
+            before, after = desc[max(0, m.start() - 60):m.start()], desc[m.end():m.end() + 50]
+            if P_ROLE_BEFORE.search(before) or P_ROLE_AFTER.search(after):
+                ctx = re.sub(r"\s+", " ", desc[max(0, m.start() - 40):m.end() + 30]).strip()
+                return ExclusionResult("excluded", f"{name}: named as employer / vendor in “{ctx[:90]}”", name)
         for d in sorted(domains):
             if any(s in re.sub(r"[^a-z0-9]", "", d) for s in squash):
                 review = review or ExclusionResult("review", f"{name}? address domain {d} looks related but is not in "

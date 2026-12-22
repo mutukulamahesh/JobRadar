@@ -158,7 +158,18 @@ application:
     c2c_unknown: 'Could you please confirm if C2C is an option for this position?'
     h1b: 'I am currently on H-1B and would require an H-1B transfer for a full-time opportunity.'
     location: ''           # e.g. 'I am based in <city>, <state>.' (only added for onsite/hybrid roles near you)
-    closing: 'Please find my resume attached. Let me know if we can connect to discuss the opportunity.'
+    opening:               # variants: each job always gets the same one ({title} is filled in)
+      - "I'm interested in the {title} position."
+      - "I'd like to be considered for the {title} position."
+    experience:            # {skills}: only skills in both the job and the selected resume
+      - 'I have experience in {skills}.'
+      - 'My background includes {skills}.'
+    closing:               # the resume is attached (C2C confirmed / full-time)
+      - 'Please find my resume attached. Let me know if we can connect to discuss the role.'
+      - "I've attached my resume. Let me know if we can connect to discuss the role."
+    clarification_closing: # C2C not stated: question first, no resume attached (you can attach it)
+      - 'Once you confirm, I can send my resume.'
+      - "If it is, I'm happy to share my resume."
     signature: 'Thanks,'   # your name is added from sender_name
   banned_phrases: [passionate, rockstar, ninja, guru, synergy, world-class, 'perfect fit', 'perfect match', 'dream job', 'I am confident', 'thrilled', 'excited to', 'leverage my', 'proven track record', 'results-driven', 'go-getter', 'hit the ground running']
 

@@ -53,7 +53,7 @@ def handle_message(ctx: AgentContext, m: dict, counts: dict) -> None:
         return
     counts["relevant"] += 1
     for p in parse_message(subject=m["subject"], sender=m.get("sender"), date=m.get("date"), text=m.get("text") or "",
-                           html=m.get("html") or "", ref=m["ref"]):
+                           html=m.get("html") or "", ref=m["ref"], reply_to=(m.get("meta") or {}).get("reply_to")):
         counts["postings"] += 1
         fields = build_job_fields(cfg=ctx.cfg, source="email", external_id=p["external_id"], title=p["title"],
                                   company_name=p.get("company") or "Unknown", description=p["description"],

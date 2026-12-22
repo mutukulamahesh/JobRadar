@@ -13,7 +13,8 @@ from sqlalchemy import select
 
 from radar.config import DATA_DIR, load_config, save_override
 from radar.models import Application, ApplicationEvent, Job, OutreachDraft, Resume, utcnow
-from radar.tools.applications import CATEGORIES, center_rows, presend_check
+from radar.tools.applications import CATEGORIES, center_rows, own_addresses, presend_check, recipient
+from radar.tools.compose import title_status
 
 ui.page("Application Center", "🎯")
 cfg = load_config()
@@ -127,8 +128,21 @@ with ui.session_scope() as s:
     j = {k: getattr(job, k) for k in ("resume_reason", "resume_matched", "resume_missing", "resume_recommendation", "resume_confidence",
                                        "resume_score", "contact_email", "track", "company_name", "title")}
     a = {k: getattr(app, k) for k in ("id", "status", "resume_id", "reject_reason")} if app else None
-    d = {k: getattr(draft, k) for k in ("id", "status", "body", "subject", "recipient", "checks", "resume_id")} if draft else None
+    d = {k: getattr(draft, k) for k in ("id", "status", "body", "subject", "recipient", "checks", "resume_id",
+                                         "attach_resume")} if draft else None
     sender = (job.mail_meta or {}).get("from_email")
+    rec = recipient(job, cfg, own_addresses(cfg, s), app)
+    title_now, title_problem = title_status(job.title or "", (job.mail_meta or {}).get("subject"), app.confirmed_title if app else None)
+
+
+def redraft_if_pending() -> None:
+    if d and d["status"] == "pending_approval" and a:
+        from radar.outreach import DraftRefused, start_outreach
+
+        try:
+            start_outreach(a["id"], "email")
+        except DraftRefused as e:
+            st.error(str(e))
 
 c1, c2 = st.columns(2)
 with c1:
@@ -204,6 +218,30 @@ with c2:
             set_status(a["id"], "interview", interview_at=pd.Timestamp(when).to_pydatetime())
             st.rerun()
 
+if row["channel"] == "email":
+    st.markdown("**Recipient and title** (uncertain or conflicting values need your confirmation)")
+    k1, k2 = st.columns(2)
+    with k1:
+        st.caption(f"{'OK' if rec['ok'] else 'Needs confirmation'}: {rec['reason']}")
+        cands = rec.get("candidates") or []
+        if cands:
+            cur = rec.get("email") if rec.get("email") in cands else cands[0]
+            to_pick = st.selectbox("Send to", cands, index=cands.index(cur), key=f"rcpt_{selected}")
+            if st.button("Confirm recipient"):
+                with ui.session_scope() as s:
+                    ap = ensure_app(s, selected)
+                    ap.recipient_email, ap.recipient_source = to_pick, "confirmed"
+                redraft_if_pending()
+                st.rerun()
+    with k2:
+        st.caption(f"{'OK' if not title_problem else 'Needs confirmation'}: {title_problem or 'title used in the email'}")
+        new_title = st.text_input("Job title for the email", title_now or "", key=f"title_{selected}")
+        if st.button("Confirm title", disabled=not new_title.strip()):
+            with ui.session_scope() as s:
+                ensure_app(s, selected).confirmed_title = new_title.strip()[:300]
+            redraft_if_pending()
+            st.rerun()
+
 st.markdown("**Draft**")
 if d is None:
     st.caption("No draft yet." if row["channel"] == "email" else "Employer portal: apply on the website with the selected resume, "
@@ -230,6 +268,24 @@ else:
         st.code(d["body"], language=None)
     rid = d["resume_id"] or (a or {}).get("resume_id")
     rf = resumes.get(rid)
+    attach = d["attach_resume"] is not False
+    st.markdown("**Attachment:** " + (f"resume `{rf['filename']}`" if attach and rf else
+                                      "none: this is a clarification email (C2C not stated). You can attach the resume yourself."))
+    if d["status"] == "pending_approval":
+        want = st.checkbox("Attach the resume to this email", value=attach, key=f"attach_{d['id']}",
+                           help="Clarification emails go without a resume by default. If you attach it, adjust the text.")
+        if want != attach:
+            from radar.tools.compose import P_ATTACHED
+
+            with ui.session_scope() as s:
+                dr = s.get(OutreachDraft, d["id"])
+                body = dr.body.split("\n", 1)[1] if dr.body.lower().startswith(("hi ", "hello")) else dr.body
+                ok = bool(P_ATTACHED.search(body)) == want
+                dr.attach_resume = want
+                dr.checks = {**(dr.checks or {}), "attachment_matches_text": {
+                    "ok": ok, "detail": "ok" if ok else ("a resume will be attached but the text does not say so" if want
+                                                         else "the text says a resume is attached but none will be")}}
+            st.rerun()
     if rf and rf.get("file_path") and (DATA_DIR / rf["file_path"]).exists():
         st.download_button(f"Download resume to attach: {rf['filename']}", (DATA_DIR / rf["file_path"]).read_bytes(),
                            rf["filename"], key=f"att_{selected}")

@@ -74,6 +74,7 @@ def first_name(display_name: str | None) -> str | None:
     return f.capitalize() if f.isupper() or f.islower() else f
 
 
+QA_TERM = re.compile(r"\b(sdet|qa|qe|quality|test(?:er|ing)?|automation)\b", re.I)
 TITLE_PREFIX = re.compile(r"^\W*(?:looking\s+for(?:\s+an?)?|full[- ]time(?:\s+only)?\s*:?|urgent(?:\s+requirement)?\s*[:\-]?|"
                           r"hiring\s*[:\-]?|need(?:ed)?\s*[:\-]?|immediate\s+(?:need|hire)\s*[:\-]?|"
                           r"(?:new\s+)?(?:requirement|role|position|opening)\s*[:\-]|w2\s+contract\s*-*|c2c\s*[:\-])\s*", re.I)
@@ -106,8 +107,15 @@ def _title_case(t: str, all_words: bool) -> str:
 
 def clean_title(title: str) -> str:
     t = re.sub(r"[\r\n\t]+", " ", title or "").replace("\ufffd", "-")
-    t = re.split(r"\s+\|\|?\s+|\s+::\s+|\s*[–—]\s*|\s+-\s+(?=(?:remote|onsite|hybrid|local|immediate|urgent|\d)\b)",
-                 t, maxsplit=1, flags=re.I)[0]
+    parts = re.split(r"\s+\|\|?\s+|\s+::\s+|\s*[–—]\s*|\s+-\s+(?=(?:remote|onsite|hybrid|local|immediate|urgent|\d)\b)",
+                     t, maxsplit=1, flags=re.I)
+    t = parts[0]
+    if len(parts) > 1 and not QA_TERM.search(t) and QA_TERM.search(parts[1]):
+        # "Software Developer – Expert / SDET- Software Developer Engineer Test": keep the testing role
+        cut = [x for x in re.split(r"(?<=\w)-\s+|\s+\bin\b\s+(?=[A-Z])", parts[1]) if x.strip()]
+        keep = next((x for x in cut if QA_TERM.search(x)), None)
+        if keep and len(keep.split()) <= 5:
+            t = f"{t} – {keep.strip()}"
     t = P_LOCATION_AFTER.split(t, maxsplit=1)[0]
     t = re.sub(r"\((?:\s*(?:100%\s*)?(?:remote|onsite|on-site|hybrid|local|contract|full[- ]time|c2c|w2)[^)]*)\)", " ", t, flags=re.I)
     t = re.sub(r"\[[^\]]*\]", " ", t)
@@ -157,55 +165,134 @@ def subject_for(job: dict, title: str | None) -> str:
     return f"{title or 'Your opening'}"[:400]
 
 
+DEFAULT_SENTENCES = {
+    "opening": ["I'm interested in the {title} position.", "I'd like to be considered for the {title} position.",
+                "I'm writing about the {title} position."],
+    "experience": ["I have experience in {skills}.", "My background includes {skills}."],
+    "c2c": "I am interested in pursuing this opportunity on a C2C basis through my current employer.",
+    "c2c_unknown": "Could you please confirm if C2C is an option for this position?",
+    "h1b": "I am currently on H-1B and would require an H-1B transfer for a full-time opportunity.",
+    "location": "",
+    "closing": ["Please find my resume attached. Let me know if we can connect to discuss the role.",
+                "I've attached my resume. Let me know if we can connect to discuss the role."],
+    "clarification_closing": ["Once you confirm, I can send my resume.", "If it is, I'm happy to share my resume."],
+    "signature": "Thanks,",
+}
+P_ATTACHED = re.compile(r"\battach(?:ed|ing)?\b", re.I)
+P_C2C_CLAIM = re.compile(r"\b(?:on a|through|via)\b[^.]{0,40}\bc2c\b|\bc2c basis\b", re.I)
+
+
+def variants(sent: dict, key: str) -> list[str]:
+    v = sent.get(key, DEFAULT_SENTENCES.get(key))
+    items = [v] if isinstance(v, str) else list(v or [])
+    return [x.strip() for x in items if x and x.strip()]
+
+
+def pick(options: list[str], seed: str, avoid: str | None = None) -> str:
+    """Deterministic choice (the same job always gets the same wording); skips a variant that repeats a word
+    of `avoid` ("interested" twice) when another variant does not."""
+    import hashlib
+
+    if not options:
+        return ""
+    pool = options
+    if avoid:
+        words = {w for w in re.findall(r"[a-z']{6,}", avoid.lower())}
+        clean = [o for o in options if not words & set(re.findall(r"[a-z']{6,}", o.lower()))]
+        pool = clean or options
+    return pool[int(hashlib.sha256(seed.encode()).hexdigest(), 16) % len(pool)]
+
+
+def _fill(s: str, **kw) -> str:
+    for k, v in kw.items():
+        s = s.replace("{" + k + "}", v)
+    return s
+
+
+def _core_tokens(t: str) -> set[str]:
+    t = re.sub(r"\bqe\b", "quality engineering", re.sub(r"\bsr\.?\b", "senior", (t or "").lower()))
+    t = re.sub(r"\bsdet\b", "software development engineer test", t)
+    return {w for w in re.findall(r"[a-z][a-z0-9+#]{1,}", t) if w not in SMALL_WORDS}
+
+
+def title_status(job_title: str, subject: str | None, confirmed: str | None = None) -> tuple[str | None, str | None]:
+    """-> (title for the email, problem). A problem sends the job to manual review (confirm the title)."""
+    if confirmed and confirmed.strip():
+        return confirmed.strip(), None
+    from radar.tools.email_parse import clean_subject
+
+    raw = title_from_subject(job_title or "", subject or "") or job_title or ""
+    title = safe_title(raw)
+    if not title:
+        return None, "job title unclear (empty, very long, or contains links): confirm the title"
+    if not ROLE_NOUN.search(title) and not QA_TERM.search(title):
+        return title, f"job title “{title}” names no role: confirm the title"
+    if subject:
+        st = clean_title(clean_subject(re.sub(r"^\s*((re|fwd?|fw)\s*:\s*)+", "", subject, flags=re.I)))
+        if st and ROLE_NOUN.search(st) and st.lower() != title.lower():
+            a, b = _core_tokens(title), _core_tokens(st)
+            if a and b and len(a & b) / len(a | b) < 0.34 and not (a <= b or b <= a):
+                return title, f"the subject says “{st}” but the posting says “{title}”: confirm the title"
+    return title, None
+
+
 def compose(job: dict, resume: dict | None, recipient: dict, cfg: dict) -> dict:
-    """job: title, track, arrangement, c2c_status, sponsorship_status, workplace, is_dfw, mail_meta, matched skills.
-    resume: {id, label, skills} or None. recipient: {email, name}. -> {subject, body, checks, ok, skills_used}"""
+    """job: id, title, track, arrangement, c2c_status, sponsorship_status, workplace, is_dfw, mail_meta, matched,
+    confirmed_title. resume: {id, label, skills} or None. recipient: {email, name}.
+    -> {subject, body, checks, ok, skills_used, asks, title_used, attach_resume, title_problem}
+
+    Contract with C2C not stated: a short clarification question, no resume attached (you can attach it).
+    C2C confirmed / full-time: the selected resume is attached."""
     a = cfg.get("application") or {}
-    sent = a.get("sentences") or {}
+    sent = {**DEFAULT_SENTENCES, **(a.get("sentences") or {})}
     name = (a.get("sender_name") or "").strip()
     phone = (a.get("phone") or "").strip()
-    title = safe_title(title_from_subject(job.get("title") or "", (job.get("mail_meta") or {}).get("subject") or "")
-                       or job.get("title") or "")
+    meta = job.get("mail_meta") or {}
+    title, title_problem = title_status(job.get("title") or "", meta.get("subject"), job.get("confirmed_title"))
+    seed = f"{job.get('id') or job.get('title')}"
     hello = first_name(recipient.get("name"))
     lines = [f"Hi {hello}," if hello else "Hello,", ""]
 
-    role = f"the {title} role" if title else "this role"
-    p1 = [f"Thank you for sharing {role}."]
-    asks = None
+    asks, attach, eligibility = None, True, ""
     if job.get("track") == "contract":
         if job.get("c2c_status") in ("confirmed", "conditional") or job.get("arrangement") == "c2c":
-            p1.append(sent.get("c2c", ""))
+            eligibility = sent.get("c2c") or ""
         else:
-            p1.append("I am interested in this opportunity.")
-            p1.append(sent.get("c2c_unknown", ""))
-            asks = "c2c"
+            eligibility, asks, attach = sent.get("c2c_unknown") or "", "c2c", False
     else:
-        p1.append("I am interested in this opportunity.")
-        p1.append(sent.get("h1b", ""))
-    lines.append(" ".join(x for x in p1 if x))
-
+        eligibility = sent.get("h1b") or ""
+    opening = _fill(pick(variants(sent, "opening"), seed + "o", avoid=eligibility), title=title or "this")
+    if not title:
+        opening = re.sub(r"\bthe this position\b", "this position", opening)
     skills = pick_skills(job.get("matched") or [], (resume or {}).get("skills") or [])
-    p2 = []
+    p1 = [opening]
     if skills:
-        p2.append(f"My experience includes {join_words([skill_label(s) for s in skills])}.")
+        p1.append(_fill(pick(variants(sent, "experience"), seed + "e"), skills=join_words([skill_label(s) for s in skills])))
+    lines.append(" ".join(p1))
+    p2 = [eligibility] if eligibility else []
     loc = (sent.get("location") or "").strip()
     if loc and job.get("workplace") in ("onsite", "hybrid") and job.get("is_dfw"):
         p2.append(loc)
     if p2:
         lines += ["", " ".join(p2)]
-    lines += ["", sent.get("closing", "").strip(), "", (sent.get("signature") or "Thanks,").strip()]
+    closing = pick(variants(sent, "closing" if attach else "clarification_closing"), seed + "c")
+    sig = sent.get("signature") or "Thanks,"
+    sig = (sig[0] if isinstance(sig, list) and sig else sig).strip()
+    lines += ["", closing, "", sig]
     if name:
         lines.append(name)
     if phone:
         lines.append(phone)
-    body = "\n".join(lines).strip() + "\n"
-    body = re.sub(r"\n{3,}", "\n\n", body)
-    checks = check_body(body, skills, resume, cfg, name)
+    body = re.sub(r"\n{3,}", "\n\n", "\n".join(lines).strip() + "\n")
+    checks = check_body(body, skills, resume, cfg, name, attach=attach, c2c_ok=asks is None and job.get("track") == "contract")
+    if title_problem:
+        checks["title"] = {"ok": False, "detail": title_problem}
     return {"subject": subject_for(job, title), "body": body, "checks": checks, "ok": all(c["ok"] for c in checks.values()),
-            "skills_used": skills, "asks": asks, "title_used": title}
+            "skills_used": skills, "asks": asks, "title_used": title, "attach_resume": attach, "title_problem": title_problem}
 
 
-def check_body(body: str, skills: list[str], resume: dict | None, cfg: dict, name: str) -> dict:
+def check_body(body: str, skills: list[str], resume: dict | None, cfg: dict, name: str, attach: bool = True,
+               c2c_ok: bool = False) -> dict:
     a = cfg.get("application") or {}
     words = len(re.findall(r"\b[\w'/.-]+\b", body))
     # the greeting carries the recruiter's name ("Hi Guru,"): only the text we wrote is checked for banned phrases
@@ -222,4 +309,12 @@ def check_body(body: str, skills: list[str], resume: dict | None, cfg: dict, nam
         "no_links_or_addresses": {"ok": not links, "detail": ", ".join(links) or "none"},
         "signature_name": {"ok": bool(name), "detail": "set your name in Settings → Applications" if not name else "set"},
         "phone_only_configured": {"ok": not allowed_phone or allowed_phone in re.sub(r"\D", "", body), "detail": "ok"},
+        "attachment_matches_text": {"ok": bool(P_ATTACHED.search(text)) == attach,
+                                    "detail": ("resume attached" if attach else "no attachment (clarification first)")
+                                    if bool(P_ATTACHED.search(text)) == attach else
+                                    ("the text says a resume is attached but none will be" if not attach else
+                                     "a resume will be attached but the text does not say so")},
+        "no_unverified_c2c_claim": {"ok": c2c_ok or not P_C2C_CLAIM.search(text),
+                                    "detail": "ok" if c2c_ok or not P_C2C_CLAIM.search(text) else
+                                    "the text offers C2C but the posting does not confirm it"},
     }

@@ -244,9 +244,21 @@ def applications_tab(cfg: dict) -> None:
     phone = d2.text_input("Phone (optional)", a.get("phone", ""))
     own = st.text_input("Your own email addresses (comma separated; never used as a recipient)", ", ".join(a.get("own_addresses") or []))
     st.markdown("**Approved sentences**, used only when relevant")
-    labels = {"c2c": "C2C confirmed", "c2c_unknown": "Contract, C2C not stated (question)", "h1b": "Full-time (H-1B transfer)",
-              "location": "Location (only for onsite / hybrid roles near you)", "closing": "Closing", "signature": "Sign-off line"}
-    new = {k: st.text_input(v, sent.get(k, ""), key=f"sent_{k}") for k, v in labels.items()}
+    from radar.tools.compose import DEFAULT_SENTENCES
+
+    st.caption("Variant lists: one sentence per line; each job always gets the same variant. {title} and {skills} are filled in "
+               "(skills only from the selected resume).")
+    single = {"c2c": "C2C confirmed", "c2c_unknown": "Contract, C2C not stated (question)", "h1b": "Full-time (H-1B transfer)",
+              "location": "Location (only for onsite / hybrid roles near you)", "signature": "Sign-off line"}
+    multi = {"opening": "Opening (variants)", "experience": "Experience (variants)",
+             "closing": "Closing when the resume is attached (variants)",
+             "clarification_closing": "Closing for a C2C question, no resume attached (variants)"}
+    new = {k: st.text_input(v, sent.get(k, DEFAULT_SENTENCES.get(k, "")), key=f"sent_{k}") for k, v in single.items()}
+    for k, v in multi.items():
+        cur = sent.get(k, DEFAULT_SENTENCES[k])
+        cur = [cur] if isinstance(cur, str) else list(cur)
+        txt = st.text_area(v, "\n".join(cur), height=90, key=f"sent_{k}")
+        new[k] = [x.strip() for x in txt.splitlines() if x.strip()]
     r1, r2, r3 = st.columns(3)
     mx = r1.number_input("Maximum words", 40, 300, int(a.get("max_words", 120)))
     lo = r2.number_input("Minimum resume score (below = resume missing)", 0.0, 1.0, float(a.get("min_resume_score", 0.35)), 0.05)

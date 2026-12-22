@@ -34,6 +34,9 @@ APPLIED = {"applied", "recruiter_contacted"}
 RESPONDED = {"recruiter_responded", "screening"}
 INTERVIEW = {"interview", "offer"}
 CLOSED_BY_YOU = {"rejected", "withdrawn"}
+# resume selection outcomes that need you (radar/tools/resumes.py); "missing" -> Resume missing
+REVIEW_RECOMMENDATIONS = {"manual": "confirm the resume", "weak_fit": "resume available but weak fit",
+                          "ambiguous": "several resumes fit equally: choose one"}
 P_NOREPLY = re.compile(r"(no-?reply|do-?not-?reply|notifications?@|alerts?@|mailer-daemon|postmaster|bounce)", re.I)
 P_FROM_TERM = re.compile(r"-from:\(?([^\s)]+)\)?", re.I)
 
@@ -63,10 +66,14 @@ def own_addresses(cfg: dict, session=None) -> set[str]:
     return out
 
 
-def recipient(job, cfg: dict, own: set[str]) -> dict:
-    """-> {email, name, source, ok, reason}. Only header addresses are trusted automatically."""
+def recipient(job, cfg: dict, own: set[str], app=None) -> dict:
+    """-> {email, name, source, ok, channel, reason, candidates}. Only header addresses are trusted automatically,
+    and only when nothing conflicts: a Reply-To on another domain, a job-board relay address, or a different
+    contact domain in the email body all need your confirmation (Application Center -> Confirm recipient)."""
+    from radar.tools.email_parse import is_relay, registrable
+
     if job.source != "email":
-        return {"email": None, "name": None, "source": "portal", "ok": False, "channel": "portal",
+        return {"email": None, "name": None, "source": "portal", "ok": False, "channel": "portal", "candidates": [],
                 "reason": "employer portal: apply on the website (no recruiter email)"}
     meta = job.mail_meta or {}
     blocked = {s.lower() for s in (cfg.get("exclusions") or {}).get("blocked_senders") or []}
@@ -82,26 +89,50 @@ def recipient(job, cfg: dict, own: set[str]) -> dict:
             return f"{a} is a blocked sender"
         return None
 
+    dom = lambda a: registrable(a.split("@", 1)[1]) if a and "@" in a else ""  # noqa: E731
+    cands = []
+    for a in (meta.get("reply_to"), meta.get("from_email"), job.contact_email):
+        if a and usable(a) is None and a.lower() not in {c.lower() for c in cands}:
+            cands.append(a)
+    if app is not None and getattr(app, "recipient_source", None) == "confirmed" and app.recipient_email:
+        why = usable(app.recipient_email)
+        if why is None:
+            return {"email": app.recipient_email, "name": app.recipient_name or meta.get("from_name"), "source": "confirmed",
+                    "ok": True, "channel": "email", "candidates": cands, "reason": "recipient confirmed by you"}
     if not meta:
         return {"email": job.contact_email, "name": job.contact_name, "source": "unverified", "ok": False, "channel": "email",
-                "reason": "email headers not captured yet (run `python -m radar.cli mail-meta-backfill`)"}
+                "candidates": cands, "reason": "email headers not captured yet (run `python -m radar.cli mail-meta-backfill`)"}
     if meta.get("list_id"):
-        return {"email": None, "name": None, "source": "list", "ok": False, "channel": "email",
+        return {"email": None, "name": None, "source": "list", "ok": False, "channel": "email", "candidates": cands,
                 "reason": f"sent through a mailing list ({meta['list_id'][:60]}): a reply would go to the list"}
-    for src, addr, nm in (("reply_to", meta.get("reply_to"), None), ("from_header", meta.get("from_email"), meta.get("from_name"))):
-        if addr and usable(addr) is None:
-            note = "" if src == "from_header" else " (Reply-To header)"
-            return {"email": addr, "name": nm if src == "from_header" else meta.get("from_name"), "source": src, "ok": True,
-                    "channel": "email", "reason": f"recruiter address from the email headers{note}"}
-    why = usable(meta.get("reply_to") or meta.get("from_email"))
     sender = meta.get("reply_to") or meta.get("from_email") or ""
     if sender and P_NOREPLY.search(sender) and job.apply_url:  # job alert (LinkedIn, Indeed, ...): not a recruiter
-        return {"email": None, "name": None, "source": "alert", "ok": False, "channel": "portal",
+        return {"email": None, "name": None, "source": "alert", "ok": False, "channel": "portal", "candidates": [],
                 "reason": "job alert from a no-reply sender: apply through the posting link"}
+    for src, addr in (("reply_to", meta.get("reply_to")), ("from_header", meta.get("from_email"))):
+        if not addr or usable(addr) is not None:
+            continue
+        name = meta.get("from_name")
+        note = " (Reply-To header)" if src == "reply_to" else ""
+        problems = []
+        frm = meta.get("from_email")
+        if src == "reply_to" and frm and dom(frm) != dom(addr):
+            problems.append(f"the Reply-To ({addr}) is on another domain than the sender ({dom(frm)})")
+        if is_relay(addr.split("@", 1)[1]):
+            problems.append(f"{addr} is a job-board relay address ({dom(addr)})")
+        if job.contact_email and usable(job.contact_email) is None and dom(job.contact_email) != dom(addr):
+            problems.append(f"the email body names {job.contact_email}")
+        if problems:
+            return {"email": addr, "name": name, "source": src, "ok": False, "channel": "email", "candidates": cands,
+                    "reason": "; ".join(problems) + ": confirm the recipient"}
+        return {"email": addr, "name": name, "source": src, "ok": True, "channel": "email", "candidates": cands,
+                "reason": f"recruiter address from the email headers{note}"}
+    why = usable(sender)
     if job.contact_email and usable(job.contact_email) is None:
         return {"email": job.contact_email, "name": job.contact_name, "source": "body", "ok": False, "channel": "email",
-                "reason": f"{why}; {job.contact_email} appears only in the email body: confirm it is the recruiter"}
-    return {"email": None, "name": None, "source": None, "ok": False, "channel": "email", "reason": why or "no recruiter address"}
+                "candidates": cands, "reason": f"{why}; {job.contact_email} appears only in the email body: confirm it is the recruiter"}
+    return {"email": None, "name": None, "source": None, "ok": False, "channel": "email", "candidates": cands,
+            "reason": why or "no recruiter address"}
 
 
 # ---------------------------------------------------------------- duplicate requirements
@@ -197,24 +228,35 @@ def assess(job, app, draft, cfg: dict, own: set[str], group: list | None = None)
         reasons.append(f"possible excluded employer: {job.exclusion_reason}")
     if job.qa_class == "uncertain":
         reasons.append("QA fit uncertain: " + "; ".join((job.qa_reasons or [])[:2]))
-    rec = recipient(job, cfg, own)
+    rec = recipient(job, cfg, own, app)
     if rec["channel"] == "email" and not rec["ok"]:
         reasons.append(f"recipient: {rec['reason']}")
+    if rec["channel"] == "email":
+        from radar.tools.compose import title_status
+
+        _, tprob = title_status(job.title or "", (job.mail_meta or {}).get("subject"), getattr(app, "confirmed_title", None))
+        if tprob:
+            reasons.append(f"title: {tprob}")
     resume_id = (app.resume_id if app and app.resume_id else None) or job.resume_id
     chosen_by_you = bool(app and app.resume_id)
     if not resume_id and job.resume_recommendation == "missing":
         if reasons:
             return Readiness("needs_manual_review", reasons + [f"resume: {job.resume_reason}"], rec["channel"])
         return Readiness("resume_missing", [f"resume: {job.resume_reason}"], rec["channel"])
-    if job.resume_recommendation == "manual" and not chosen_by_you:
-        reasons.append(f"confirm the resume: {job.resume_reason}")
+    if job.resume_recommendation in REVIEW_RECOMMENDATIONS and not chosen_by_you:
+        reasons.append(f"{REVIEW_RECOMMENDATIONS[job.resume_recommendation]}: {job.resume_reason}")
     if reasons:
         return Readiness("needs_manual_review", reasons, rec["channel"])
     asks, clar = None, None
+    portal = rec["channel"] == "portal"
     if job.track == "contract" and job.c2c_status not in ("confirmed", "conditional") and job.arrangement != "c2c":
-        asks, clar = "c2c", "C2C not stated: the draft asks whether C2C is an option"
+        asks = "c2c"
+        clar = ("C2C not stated: check the posting or ask the employer before applying" if portal else
+                "C2C not stated: the draft asks whether C2C is an option (no resume attached)")
     elif job.track != "contract" and job.sponsorship_status in ("unknown", "conflicting", None):
-        asks, clar = "sponsorship", "sponsorship not stated: the draft says you need an H-1B transfer"
+        asks = "sponsorship"
+        clar = ("sponsorship not stated: check the posting or the employer's H-1B history before applying" if portal else
+                "sponsorship not stated: the draft says you need an H-1B transfer")
     ok = [f"resume: {job.resume_reason}" if not chosen_by_you else "resume chosen by you"]
     if rec["channel"] == "portal":
         ok.append(rec["reason"])
@@ -261,7 +303,7 @@ def center_rows(cfg: dict) -> list[dict]:
                      for o in by_req.get(j.requirement_key or "", []) if o.id != j.id]
             r = assess(j, app, draft, cfg, own, group)
             rid = (app.resume_id if app and app.resume_id else None) or j.resume_id
-            rec = recipient(j, cfg, own)
+            rec = recipient(j, cfg, own, app)
             rows.append({
                 "job_id": j.id, "category": r.category, "reasons": r.reasons, "channel": rec["channel"], "asks": r.asks,
                 "title": j.title, "company": j.company_name, "track": j.track, "score": j.score, "location": j.location,
@@ -299,15 +341,17 @@ def presend_check(application_id: int, cfg: dict) -> list[str]:
             if d is None or d.status != "approved":
                 problems.append("the draft is not approved")
             own = own_addresses(cfg, s)
-            rec = recipient(job, cfg, own)
+            rec = recipient(job, cfg, own, app)
             to = (d.recipient if d else None) or rec.get("email")
+            if not rec["ok"]:
+                problems.append(f"recipient: {rec['reason']}")
             if not to:
                 problems.append(f"no recipient: {rec['reason']}")
             elif to.lower() in own:
                 problems.append(f"recipient {to} is your own address")
             elif to.lower() in {x.lower() for x in (cfg.get("exclusions") or {}).get("blocked_senders") or []}:
                 problems.append(f"recipient {to} is blocked")
-        rid = app.resume_id or job.resume_id
+        rid = (d.resume_id if d is not None and d.resume_id else None) or app.resume_id or job.resume_id
         r = s.get(Resume, rid) if rid else None
         if r is None or r.active is False:
             problems.append("no active resume selected")

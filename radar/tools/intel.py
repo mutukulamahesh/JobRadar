@@ -19,8 +19,10 @@ def build_job_fields(*, cfg: dict, source: str, external_id: str, title: str, co
                      company_id: int | None = None, board_pk: int | None = None, sender: str | None = None,
                      free_text_roles: bool = False, hn_visa_tag: bool = False) -> dict:
     role = classify_title(title, cfg)
+    from_text = False
     if not role.family and free_text_roles:
         role = classify_text_roles(f"{title}\n{description}", cfg)
+        from_text = bool(role.family)
     req = parse_requirement(f"{title}\n{employment_type or ''}\n{description}", employment_type=employment_type, sender=sender)
     loc = parse_location(location, f"{title} {workplace_hint or ''} {description[:600]}", cfg)
     workplace = loc.workplace
@@ -28,7 +30,9 @@ def build_job_fields(*, cfg: dict, source: str, external_id: str, title: str, co
         workplace = workplace_hint.lower().replace("on-site", "onsite")
     spons = classify_sponsorship(description, hn_visa_tag=hn_visa_tag)
     skills = extract_skills(f"{title}\n{description}", cfg)
-    qa = qa_classify(title, description, skills, role.family, cfg)
+    # a role found only somewhere in free text (HN "Company | Remote | Full-time" posts) is not a QA title: the post
+    # must show testing responsibilities itself
+    qa = qa_classify(title, description, skills, None if from_text else role.family, cfg)
     family, relevance = role.family, role.relevance
     if family is None and qa.family:  # testing responsibilities under another title (Phase 1)
         family, relevance = qa.family, 0.7 if qa.qa_class in ("qa", "ai_quality") else 0.5
@@ -85,7 +89,7 @@ def build_job_fields_tool(ctx, **kwargs) -> dict:
 # Bump when parsing/classification logic changes. Together with a hash of the classification config
 # (roles, excludes, skills, local cities) it decides when stored jobs must be re-derived, because an
 # unchanged posting is never re-fetched and would otherwise keep the old, worse parse forever.
-PARSER_VERSION = 8  # 4: gazetteer location (D-01); 5: c2c_status (R-03); 6: clause-level C2C + evidence (D-19); 7: QA relevance; 8: C2C form-field labels
+PARSER_VERSION = 10  # 4: gazetteer location (D-01); 5: c2c_status (R-03); 6: clause-level C2C + evidence (D-19); 7: QA relevance; 8: C2C form-field labels; 9: relay domains, email titles, full-time temp; 10: HN free-text QA
 DERIVED = ("title", "role_family", "role_relevance", "qa_class", "qa_reasons", "track", "arrangement", "c2c_status", "c2c_evidence", "c2c_condition", "location", "workplace", "is_us", "is_dfw",
            "salary_min", "salary_max", "rate_min", "rate_max", "comp_text", "duration", "duration_months", "skills",
            "contact_name", "contact_email", "contact_phone", "sponsorship_status", "sponsorship_flags", "sponsorship_evidence")
@@ -110,13 +114,48 @@ def rederive_fields(job, cfg: dict) -> dict:
         title, location, hint, emp, hn_visa = hf["title"], hf["location"], hf["workplace_hint"], hf["employment_type"], hf["hn_visa"]
     elif job.source in ("ashby", "lever") and job.workplace in ("remote", "hybrid", "onsite"):
         hint = job.workplace
-    f = build_job_fields(cfg=cfg, source=job.source, external_id=job.external_id, title=title, company_name=job.company_name,
+    company = job.company_name
+    if job.source == "email":
+        title, company = email_title_company(job)
+    f = build_job_fields(cfg=cfg, source=job.source, external_id=job.external_id, title=title, company_name=company or "",
                          description=desc, location=location, employment_type=emp, workplace_hint=hint,
                          salary_min=job.salary_min if job.source in ("greenhouse", "lever", "ashby") else None,
                          salary_max=job.salary_max if job.source in ("greenhouse", "lever", "ashby") else None,
                          free_text_roles=job.source == "hn", hn_visa_tag=hn_visa,
                          sender=f"{job.contact_name} <{job.contact_email}>" if job.source == "email" and job.contact_email and job.contact_name else None)
-    return {k: f[k] for k in DERIVED}
+    out = {k: f[k] for k in DERIVED}
+    if job.source == "email":
+        out["company_name"] = f["company_name"]
+    return out
+
+
+def email_title_company(job) -> tuple[str, str]:
+    """Stored email jobs: apply newer title / vendor parsing without guessing.
+    The title changes only when the new one extends the stored one ("Agentic" -> "Agentic AI QA Engineer");
+    the company changes only when the stored name was derived from an email domain (not read from the email)."""
+    import re
+
+    from radar.tools.compose import clean_title
+    from radar.tools.email_parse import (
+        P_EMAIL as EP, QA_WORD, ROLE_NOUN, UNKNOWN_COMPANY, _title_of, _vendor_company, clean_subject, legacy_company_label,
+    )
+
+    desc, meta = job.description_text or "", job.mail_meta or {}
+    title, company = job.title or "", job.company_name or ""
+    for cand in (_title_of(desc), clean_subject(meta["subject"]) if meta.get("subject") else None):
+        if not cand or cand == title:
+            continue
+        a, b = clean_title(title).lower(), clean_title(cand).lower()
+        extra = b[len(a):] if a and b.startswith(a) else ""
+        if (extra.strip() and len(cand) <= 300 and (ROLE_NOUN.search(extra) or QA_WORD.search(extra))
+                and not re.search(r"[\d_\[\](),'\"]|\b(?:shared|posted|jobs|remote|onsite|hybrid|w2|c2c|contract)\b", extra)):
+            title = cand
+            break
+    addrs = [a for a in (meta.get("reply_to"), meta.get("from_email")) if a] + [m.group(0) for m in EP.finditer(desc)]
+    derived = {legacy_company_label(a.split("@", 1)[1]) for a in addrs if "@" in a}
+    if company in derived or company.startswith("Unknown (") or not company:
+        company = _vendor_company(meta.get("reply_to"), meta.get("from_email"), desc) or UNKNOWN_COMPANY
+    return title, re.sub(r"\s+", " ", company).strip()
 
 
 @tool("intel.reparse_outdated", category="intel", description="Re-derive stored jobs parsed by older logic or config")
