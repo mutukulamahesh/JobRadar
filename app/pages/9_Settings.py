@@ -278,7 +278,8 @@ st.caption("Changes are saved to `data/settings.override.yaml` (merged over conf
            "on its next cycle; no restart or code change needed. Changing weights/preferences triggers re-scoring.")
 
 tabs = st.tabs(["Preferences", "Ranking weights", "Roles & keywords", "Resumes", "Sources & schedules",
-                "Notifications", "Government data", "Credentials", "Search profile & exclusions", "Applications"])
+                "Notifications", "Government data", "Credentials", "Search profile & exclusions", "Applications",
+                "Sending"])
 
 with tabs[0]:
     s, ft, ct = cfg["search"], cfg["tracks"]["fulltime"], cfg["tracks"]["contract"]
@@ -420,3 +421,40 @@ with tabs[8]:
 
 with tabs[9]:
     applications_tab(cfg)
+
+
+def sending_tab(cfg: dict) -> None:
+    from radar.tools import gmail_send
+
+    s, stt = gmail_send.settings(cfg), gmail_send.status(cfg)
+    st.markdown("Sending uses a **separate** Gmail authorization (`gmail.send` plus your address). The read-only "
+                "connector never sends. Every send needs your click in the Application Center; nothing is sent "
+                "automatically and Mode C (automatic sending) is not available.")
+    st.table({"Mode": [stt["mode"]], "Authorization": [stt["authorization"]],
+              "Last 24 h": [f"{stt['used_24h']} of {stt['daily_limit']}"], "Emergency stop": [stt["stop"] or "off"]})
+    st.caption("Authorize in a terminal: `python -m radar.cli email-send-auth` (see docs/EMAIL_SETUP.md). "
+               "`python -m radar.cli email-send-forget` deletes the send token; `send-stop` stops sending from a terminal.")
+    with st.form("sending"):
+        en = st.checkbox("Allow sending from the Application Center", bool(s["enabled"]))
+        dry = st.checkbox("Dry run only (check everything, send nothing)", bool(s["dry_run"]),
+                          help="While on, \"Send now\" is hidden and every attempt is a dry run.")
+        lim = st.number_input("Daily limit (sent, uncertain and in-progress attempts count)", 1, 50, int(s["daily_limit"]))
+        frm = st.text_input("Send from (blank = the authorized account; an alias must be a verified Gmail send-as address)",
+                            s["from_address"] or "")
+        mb = st.number_input("Largest resume attachment (MB)", 1, 20, int(s["max_attachment_mb"]))
+        if st.form_submit_button("Save sending settings"):
+            save_override({"sending": {"enabled": en, "dry_run": dry, "daily_limit": int(lim),
+                                       "from_address": frm.strip().lower(), "max_attachment_mb": int(mb)}})
+            st.success("Saved.")
+            st.rerun()
+    if stt["stop"]:
+        if st.button("Release emergency stop"):
+            gmail_send.set_emergency_stop(False)
+            st.rerun()
+    elif st.button("🛑 Emergency stop"):
+        gmail_send.set_emergency_stop(True)
+        st.rerun()
+
+
+with tabs[10]:
+    sending_tab(cfg)

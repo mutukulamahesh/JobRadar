@@ -64,7 +64,17 @@ One-off and diagnostic commands:
 - **Exclusions:** add employers (name, aliases, domains, emails), blocked senders and blocked companies. Excluded jobs never get drafts or sends; uncertain matches go to manual review. Nothing is guessed: add domains yourself.
 - **Applications** (Settings → Applications): mode A manual / B approval (default) / C auto (disabled, falls back to B), pause switch, your name, phone, the template sentences and banned phrases. Drafts are deterministic templates, no LLM required (`llm.provider: none`).
 - `python -m radar.cli mail-meta-backfill` reads Gmail headers (read-only, metadata format) for jobs found before headers were stored, so recipients and exclusions use the real sender. Run it once after upgrading.
-- Nothing is sent from the app: "Mark as sent" only records that you sent it yourself, after a pre-send check.
+- Nothing is sent automatically. "Mark as sent" records that you sent it yourself, after a pre-send check.
+
+## Sending from the app (Phase 4, off by default)
+
+- Off and dry-run by default (`sending:` in `config/radar.yaml`, Settings → Sending). A dry run checks the
+  recipient, thread, identity, text and attachment and shows the exact message, without sending.
+- Live sending needs a separate authorization (`python -m radar.cli email-send-auth`, see
+  [docs/EMAIL_SETUP.md](docs/EMAIL_SETUP.md)), "Allow sending" on, dry run off, and for each email your
+  confirmation and click on "Send now". There is no automatic sending.
+- Emergency stop: the 🛑 button, `python -m radar.cli send-stop`, or create `data/STOP_SENDING`.
+- `python -m radar.cli send-status` shows the mode, authorization and the last 24 hours.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the agents fit together.
 

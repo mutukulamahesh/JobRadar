@@ -68,6 +68,24 @@ Until you finish this setup, the agent is not scheduled, and Settings / `email-s
   empty, a built-in query matches alert senders and requirement keywords. Use it only if labels do not
   work for you.
 
+### Optional: sending approved drafts (Phase 4)
+
+Skip this until you want the Application Center to send for you. Reading stays read-only either way.
+
+1. **Data access → Add or remove scopes →** also add `https://www.googleapis.com/auth/gmail.send`,
+   `openid` and `.../auth/userinfo.email`. Nothing broader (no `gmail.modify`, no `mail.google.com`).
+2. Authorize with the **same** account the radar reads:
+   ```powershell
+   .venv\Scripts\python -m radar.cli email-send-auth
+   .venv\Scripts\python -m radar.cli send-status
+   ```
+   This stores a separate token (`data/secrets/gmail_send_token.json`, git-ignored).
+3. Start with a dry run on an approved draft (Application Center → **Dry run**, or
+   `python -m radar.cli send-dry-run <application id>`). Turn on live sending in **Settings → Sending**
+   only when you are ready; each email still needs your confirmation.
+4. To stop: **🛑 Emergency stop**, or `python -m radar.cli send-stop`. To remove the permission:
+   `email-send-forget`, and revoke it at <https://myaccount.google.com/permissions>.
+
 ## Outlook / Microsoft 365 (about 10 minutes)
 
 1. Open <https://entra.microsoft.com/> (or *portal.azure.com → Microsoft Entra ID*) **→ App registrations →

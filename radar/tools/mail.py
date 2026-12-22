@@ -68,13 +68,13 @@ def save_token(provider: str, tok: dict) -> None:
 
 def _client(provider: str) -> dict:
     s = Secrets()  # read fresh: credentials added to .env are picked up without restarting the worker
-    if provider == "gmail":
+    if provider.startswith("gmail"):  # gmail (read-only) and gmail_send (Phase 4) use the same OAuth client
         return {"client_id": s.gmail_client_id, "client_secret": s.gmail_client_secret}
     return {"client_id": s.outlook_client_id, "tenant": s.outlook_tenant or "common"}
 
 
 def _token_url(provider: str) -> str:
-    return GOOGLE_TOKEN if provider == "gmail" else f"https://login.microsoftonline.com/{_client('outlook')['tenant']}/oauth2/v2.0/token"
+    return GOOGLE_TOKEN if provider.startswith("gmail") else f"https://login.microsoftonline.com/{_client('outlook')['tenant']}/oauth2/v2.0/token"
 
 
 @tool("mail.status", category="mail", description="Is a mailbox connector configured and authorized? (no network)", log_calls=False)
@@ -107,14 +107,15 @@ def access_token(ctx, provider: str) -> str:
         return tok["access_token"]
     c = _client(provider)
     data = {"grant_type": "refresh_token", "refresh_token": tok["refresh_token"], "client_id": c["client_id"]}
-    if provider == "gmail":
+    if provider.startswith("gmail"):
         data["client_secret"] = c["client_secret"]
     else:
         data["scope"] = GRAPH_SCOPE
     resp = ctx.http.client.post(_token_url(provider), data=data, timeout=20)
     if resp.status_code in (400, 401):
         # invalid_grant: revoked / expired refresh token. Record it (without the response body) and stop.
-        tok["revoked"] = f"refresh failed (HTTP {resp.status_code}); run: python -m radar.cli email-auth {provider}"
+        cmd = "email-send-auth" if provider == "gmail_send" else f"email-auth {provider}"
+        tok["revoked"] = f"refresh failed (HTTP {resp.status_code}); run: python -m radar.cli {cmd}"
         save_token(provider, tok)
         raise MailAuthError(tok["revoked"])
     resp.raise_for_status()
@@ -370,9 +371,12 @@ def _pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
-def authorize_gmail(open_browser=None, timeout_s: int = 300) -> dict:
+def authorize_gmail(open_browser=None, timeout_s: int = 300, scopes: tuple[str, ...] = (GMAIL_SCOPE,),
+                    store_as: str = "gmail", on_token=None) -> dict:
     """Installed-app loopback flow with PKCE: opens Google's consent screen, receives the code on
-    http://127.0.0.1:<random port>, exchanges it for tokens. Scope: gmail.readonly only."""
+    http://127.0.0.1:<random port>, exchanges it for tokens. Default scope: gmail.readonly only.
+    Phase 4 calls it with the send scopes and store_as="gmail_send" (a separate token; this module still
+    never sends). Extra granted scopes are refused; on_token(tok) may add fields (the verified identity)."""
     import http.server
     import threading
     import webbrowser
@@ -404,7 +408,7 @@ def authorize_gmail(open_browser=None, timeout_s: int = 300) -> dict:
     srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     redirect = f"http://127.0.0.1:{srv.server_port}"
     url = GOOGLE_AUTH + "?" + urlencode({"client_id": c["client_id"], "redirect_uri": redirect, "response_type": "code",
-                                         "scope": GMAIL_SCOPE, "access_type": "offline", "prompt": "consent", "state": state,
+                                         "scope": " ".join(scopes), "access_type": "offline", "prompt": "consent", "state": state,
                                          "code_challenge": challenge, "code_challenge_method": "S256"})
     t = threading.Thread(target=srv.handle_request, daemon=True)
     t.start()
@@ -420,12 +424,16 @@ def authorize_gmail(open_browser=None, timeout_s: int = 300) -> dict:
     resp.raise_for_status()
     tok = resp.json()
     granted = set((tok.get("scope") or "").split())
-    if granted - {GMAIL_SCOPE}:
-        raise MailAuthError(f"unexpected extra scopes granted: {sorted(granted - {GMAIL_SCOPE})}; refusing to store")
-    save_token("gmail", {"refresh_token": tok.get("refresh_token"), "access_token": tok["access_token"],
-                         "expires_at": time.time() + int(tok.get("expires_in", 3600)), "scope": tok.get("scope"),
-                         "authorized_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-    return {"provider": "gmail", "scope": tok.get("scope")}
+    allowed = set(scopes) | ({"https://www.googleapis.com/auth/userinfo.email"} if "email" in scopes else set())
+    if granted - allowed:
+        raise MailAuthError(f"unexpected extra scopes granted: {sorted(granted - allowed)}; refusing to store")
+    rec = {"refresh_token": tok.get("refresh_token"), "access_token": tok["access_token"],
+           "expires_at": time.time() + int(tok.get("expires_in", 3600)), "scope": tok.get("scope"),
+           "authorized_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if on_token:
+        rec.update(on_token(tok) or {})
+    save_token(store_as, rec)
+    return {"provider": store_as, "scope": tok.get("scope"), **({"email": rec["email"]} if rec.get("email") else {})}
 
 
 def authorize_outlook(printer=print, timeout_s: int = 900) -> dict:

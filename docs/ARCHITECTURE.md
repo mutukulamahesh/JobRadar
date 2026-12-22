@@ -110,11 +110,31 @@ already valid draft. Such a suggestion must pass the same checks and your approv
   attach, mark as sent (after `presend_check`), reject with a reason (optionally hide similar titles or block
   the company), block company or sender, and mark recruiter responded or interview scheduled.
 
-## 6. Constraints carried into Phase 4 (sending; not implemented)
+## 6. Phase 4: sending approved drafts (implemented, mocked and dry-run only; live sending not authorized)
 
-Before any automated send: validate Gmail thread ids, reply headers (`In-Reply-To`/`References` from
-`mail_meta.message_id`) and subject matching. Validate the sending mailbox and verified send-as aliases.
-Keep the reading integration read-only (a separate, explicitly approved send scope). Never retry an
-uncertain send without reliable reconciliation. Prevent duplicates across sources (`requirement_key`,
-`presend_check`). Never submit to several vendors for one client requirement. Keep unknown C2C or
-sponsorship in the clarification queue. Daily limits must count previous and concurrent attempts.
+Sending lives in one module, `radar/tools/gmail_send.py`. No agent can call it: it is not a registered tool,
+and the only callers are the Application Center buttons and the `send-dry-run` CLI command. Mode C
+(automatic sending) stays disabled.
+
+- **Separate authorization.** `email-send-auth` asks only for `gmail.send` plus `openid email`, and stores
+  `data/secrets/gmail_send_token.json` with the verified account address. The read-only token is never
+  widened; `email-send-forget` deletes the send token.
+- **Verified identity.** Before each send, the live account (userinfo) must match the recorded account and
+  the mailbox the radar reads. A configured From address must be the primary address or an accepted
+  Gmail send-as alias.
+- **Threading.** Replies use the original message's `threadId`, `In-Reply-To` and `References`, re-read from
+  Gmail (metadata only). The stored message id, thread and subject must match; the recipient must be the
+  original From / Reply-To or a recipient you confirmed.
+- **Attachment.** Only the draft's active resume (PDF or DOCX), present on disk, under the size limit, with
+  the SHA-256 recorded at upload. The text must agree with whether a resume is attached. C2C-unknown
+  clarification emails go without a resume.
+- **Duplicates.** Each send first inserts a `send_attempt` row with a unique key (`app:{id}:{kind}`), so a
+  second click or a second process fails on the database constraint. One vendor per client requirement
+  (`requirement_key`). The daily limit counts sent, in-progress and uncertain attempts.
+- **Uncertain results.** One POST, never retried. A connection that never reached Google voids the attempt;
+  a timeout after the request, a 5xx or a 2xx without an id is **uncertain**. Uncertain attempts block a new
+  send until "Check Gmail" finds the `X-Radar-Attempt` marker in the thread, or you mark it sent / not sent.
+- **Emergency stop.** Settings → Sending, the Application Center button, `send-stop`, or the file
+  `data/STOP_SENDING`. It is checked before the checks and again just before the Gmail call.
+- **Dry run** (default `sending.dry_run: true`) runs every check and builds the exact message, records a
+  `dry_run` attempt and never calls the send endpoint.

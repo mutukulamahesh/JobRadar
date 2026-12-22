@@ -93,6 +93,9 @@ def _title_case(t: str, all_words: bool) -> str:
     """'AUTOMATION TEST LEAD' -> 'Automation Test Lead'; 'TEST Automation QA LEAD' -> 'Test Automation QA Lead'."""
     out = []
     for i, w in enumerate(t.split()):
+        if "/" in w.strip("/"):  # "QA/SDET", "AI/ML": each part on its own
+            out.append("/".join(_title_case(x, all_words).strip() if x else x for x in w.split("/")))
+            continue
         core = re.sub(r"[^A-Za-z0-9]", "", w).lower()
         if core in ACRONYMS:
             out.append(w.upper())
@@ -122,6 +125,7 @@ def clean_title(title: str) -> str:
     for _ in range(2):
         t = TITLE_PREFIX.sub("", t)
     t = re.sub(r"_+", " ", t)
+    t = re.sub(r"(?<=\S)/ +(?=\S)|(?<=\S) +/(?=\S)", "/", t)  # "QA/ SDET" -> "QA/SDET" ("Lead / Test Lead" kept)
     t = re.sub(r"[\s,;:|!?.\-]+$", "", t)
     t = re.sub(r"^[^A-Za-z0-9(]+", "", t)
     words = t.split()
@@ -269,10 +273,12 @@ def compose(job: dict, resume: dict | None, recipient: dict, cfg: dict) -> dict:
     if skills:
         p1.append(_fill(pick(variants(sent, "experience"), seed + "e"), skills=join_words([skill_label(s) for s in skills])))
     lines.append(" ".join(p1))
-    p2 = [eligibility] if eligibility else []
+    p2 = []
     loc = (sent.get("location") or "").strip()
     if loc and job.get("workplace") in ("onsite", "hybrid") and job.get("is_dfw"):
-        p2.append(loc)
+        p2.append(loc)  # before a question, so the email ends on the question
+    if eligibility:
+        p2.append(eligibility)
     if p2:
         lines += ["", " ".join(p2)]
     closing = pick(variants(sent, "closing" if attach else "clarification_closing"), seed + "c")

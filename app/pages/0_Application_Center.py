@@ -1,7 +1,8 @@
 """Application Center: the daily view. Why each QA job is (or is not) ready, drafts to approve, progress.
 
-Nothing here sends email: an approved draft is ready for you to send yourself (copy the text, attach the
-resume), then press "Mark as sent". Mode C (automatic sending) is not available.
+Nothing sends email on its own. An approved draft can be sent yourself (copy the text, attach the resume, then
+"Mark as sent"), or, once sending is authorized and turned on in Settings → Sending, with "Send now" after you
+confirm it. A dry run checks everything without sending. Mode C (automatic sending) is not available.
 """
 
 import ui  # noqa: I001
@@ -14,6 +15,7 @@ from sqlalchemy import select
 from radar.config import DATA_DIR, load_config, save_override
 from radar.models import Application, ApplicationEvent, Job, OutreachDraft, Resume, utcnow
 from radar.tools.applications import CATEGORIES, center_rows, own_addresses, presend_check, recipient
+from radar.tools import gmail_send
 from radar.tools.compose import title_status
 
 ui.page("Application Center", "🎯")
@@ -73,6 +75,49 @@ if h3.button("Generate drafts now", type="primary", disabled=mode != "approval" 
     m = run_writer()
     st.success(f"{m.get('drafted', 0)} drafts created" + (f", {m['refused']} refused ({m.get('refused_reasons')})" if m.get("refused") else "")
                + (f" · {m['skipped']}" if m.get("skipped") else ""))
+
+# ---------------------------------------------------------------- sending status + emergency stop
+snd = gmail_send.status(cfg)
+g1, g2 = st.columns([5, 1])
+g1.markdown(f"**Sending:** {snd['mode']} · {snd['authorization']} · sent or pending in the last 24 h: "
+            f"**{snd['used_24h']}/{snd['daily_limit']}**" + (f" · :red[**STOPPED**: {snd['stop']}]" if snd["stop"] else ""))
+if snd["stop"]:
+    if g2.button("Release emergency stop"):
+        gmail_send.set_emergency_stop(False)
+        st.rerun()
+elif g2.button("🛑 Emergency stop", help="Blocks every send immediately, including one being checked right now."):
+    gmail_send.set_emergency_stop(True)
+    st.rerun()
+
+
+def uncertain_attempts() -> list[dict]:
+    from radar.models import SendAttempt
+
+    with ui.session_scope() as s:
+        q = select(SendAttempt).where(SendAttempt.dry_run.is_(False), SendAttempt.status.in_(("uncertain", "claimed")))
+        return [{"id": x.id, "application_id": x.application_id, "recipient": x.recipient, "subject": x.subject,
+                 "created_at": x.created_at, "error": x.error} for x in s.scalars(q.order_by(SendAttempt.id))]
+
+
+for ua in uncertain_attempts():
+    with st.container(border=True):
+        st.warning(f"Send result unknown (attempt {ua['id']}, {ua['created_at']:%Y-%m-%d %H:%M}): to `{ua['recipient']}` · "
+                   f"**{ua['subject']}** · {ua['error'] or 'in progress or interrupted'}. It is never retried automatically; "
+                   "a new send for this application is blocked until you resolve it.")
+        u1, u2, u3, _ = st.columns([1, 1, 1, 3])
+        if u1.button("Check Gmail", key=f"rec_{ua['id']}"):
+            try:
+                res = gmail_send.reconcile(ua["id"], cfg)
+                (st.success if res == "sent" else st.info)("Found in Gmail: recorded as sent." if res == "sent" else
+                                                           "Not found in the thread yet. Check your Sent folder.")
+            except Exception as e:  # noqa: BLE001
+                st.error(f"Could not check Gmail: {e}")
+        if u2.button("It was sent", key=f"yes_{ua['id']}"):
+            gmail_send.resolve(ua["id"], True)
+            st.rerun()
+        if u3.button("It was not sent", key=f"no_{ua['id']}"):
+            gmail_send.resolve(ua["id"], False)
+            st.rerun()
 
 rows = center_rows(cfg)
 df = pd.DataFrame(rows)
@@ -292,7 +337,38 @@ else:
     elif rid:
         st.error("The selected resume's file is missing from data/resumes: re-upload it in Settings → Resumes.")
     if d["status"] == "approved" and a and a["status"] not in ("applied", "recruiter_responded", "interview"):
-        if st.button("Mark as sent (I sent it myself)", type="primary"):
+        st.markdown("**Send**")
+        live_ok = snd["mode"].startswith("live") and not snd["stop"]
+        if st.button("Dry run (check everything, send nothing)", key=f"dry_{d['id']}"):
+            try:
+                out = gmail_send.send_application(a["id"], load_config(), dry_run=True)
+                pv = out["preview"]
+                st.code(f"From: {pv['from']}\nTo: {pv['to']}\nSubject: {pv['subject']}\nIn-Reply-To: {pv['in_reply_to'] or '-'}"
+                        f"\nGmail thread: {pv['thread_id'] or '-'}\nAttachment: {pv['attachment'] or 'none'} ({pv['kind']})",
+                        language=None)
+                if out["would_send"]:
+                    st.success("Dry run passed: this email could be sent. Nothing was sent.")
+                else:
+                    st.warning("Dry run found problems (nothing was sent): " + "; ".join(out["problems"]))
+            except gmail_send.SendRefused as e:
+                st.error("; ".join(e.problems))
+        if live_ok:
+            ok = st.checkbox("I reviewed the recipient, subject, text and attachment", key=f"conf_{d['id']}")
+            if st.button("Send now", type="primary", disabled=not ok, key=f"send_{d['id']}"):
+                try:
+                    out = gmail_send.send_application(a["id"], load_config(), dry_run=False, confirmed_by_user=ok)
+                    if out["status"] == "sent":
+                        st.success("Sent. Recorded on the application.")
+                    elif out["status"] == "uncertain":
+                        st.warning("; ".join(out["problems"]))
+                    else:
+                        st.error("; ".join(out["problems"]))
+                except gmail_send.SendRefused as e:
+                    st.error("Not sent: " + "; ".join(e.problems))
+        else:
+            st.caption("Sending from the app is " + (snd["stop"] or snd["mode"]) + ". Turn it on in Settings → Sending "
+                       "after authorizing; until then send it yourself and mark it below.")
+        if st.button("Mark as sent (I sent it myself)", type="primary" if not live_ok else "secondary"):
             problems = presend_check(a["id"], load_config())
             if problems:
                 st.error("Not recorded: " + "; ".join(problems))

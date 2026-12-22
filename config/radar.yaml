@@ -173,6 +173,17 @@ application:
     signature: 'Thanks,'   # your name is added from sender_name
   banned_phrases: [passionate, rockstar, ninja, guru, synergy, world-class, 'perfect fit', 'perfect match', 'dream job', 'I am confident', 'thrilled', 'excited to', 'leverage my', 'proven track record', 'results-driven', 'go-getter', 'hit the ground running']
 
+# Phase 4: sending an approved draft through Gmail (radar/tools/gmail_send.py). Off and dry-run by default.
+# A live send needs: enabled true, dry_run false, `python -m radar.cli email-send-auth`, an approved draft, and
+# your click on Send. Nothing is ever sent automatically (Mode C stays disabled).
+sending:
+  enabled: false
+  dry_run: true          # build and validate the exact message, never call Gmail's send endpoint
+  emergency_stop: false  # also: the file data/STOP_SENDING
+  daily_limit: 5         # sent + in-progress + uncertain attempts in the last 24 hours
+  from_address: ''       # empty = the authorized account; otherwise one of its verified send-as aliases
+  max_attachment_mb: 5
+
 # Optional language-model provider for future evaluation. 'none' = deterministic templates only (no paid API,
 # no local model required).
 llm:

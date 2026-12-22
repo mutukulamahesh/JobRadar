@@ -385,6 +385,36 @@ class OutreachDraft(Base):
     attach_resume: Mapped[bool] = mapped_column(Boolean, default=True)  # False: C2C clarification first
 
 
+class SendAttempt(Base):
+    """Phase 4: one row per send attempt (real or dry run). Claimed *before* the Gmail call, so a crash or an
+    unknown result leaves a visible 'claimed' / 'uncertain' row that blocks any repeat until you resolve it.
+    idempotency_key is unique: one real send per application and kind (clarification | application)."""
+    __tablename__ = "send_attempt"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(120), unique=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("application.id", ondelete="CASCADE"), index=True)
+    draft_id: Mapped[int] = mapped_column(Integer, index=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    requirement_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # clarification (no resume) | application (resume attached)
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=True)
+    status: Mapped[str] = mapped_column(String(20), default="claimed")  # claimed|sent|uncertain|failed|dry_run|void
+    from_address: Mapped[str | None] = mapped_column(String(200))
+    recipient: Mapped[str | None] = mapped_column(String(200), index=True)
+    subject: Mapped[str | None] = mapped_column(String(400))
+    gmail_thread_id: Mapped[str | None] = mapped_column(String(100))
+    in_reply_to: Mapped[str | None] = mapped_column(String(300))
+    attachment_name: Mapped[str | None] = mapped_column(String(300))
+    attachment_sha256: Mapped[str | None] = mapped_column(String(64))
+    marker: Mapped[str] = mapped_column(String(64))  # X-Radar-Attempt header value, used to find the message in Gmail
+    gmail_message_id: Mapped[str | None] = mapped_column(String(100))
+    error: Mapped[str | None] = mapped_column(Text)
+    checks: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    resolved_note: Mapped[str | None] = mapped_column(String(300))
+
+
 class NotificationLog(Base):
     __tablename__ = "notification_log"
     id: Mapped[int] = mapped_column(primary_key=True)

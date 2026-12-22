@@ -9,6 +9,12 @@
   email-forget gmail|outlook  delete the stored token for a mailbox
   email-labels gmail|outlook [--set "Jobs"]  list labels/folders, or choose which ones the radar may read
   email-preview gmail|outlook [--limit 50]   dry run: what would be imported (saves nothing)
+  mail-meta-backfill        read-only: capture email headers for already imported Gmail jobs
+  email-send-auth           Phase 4: authorize sending (gmail.send + your address; separate token)
+  email-send-forget         delete the sending token
+  send-status               sending mode, authorization, emergency stop, 24-hour usage
+  send-stop [--off]         emergency stop for sending (or lift it)
+  send-dry-run APP_ID       build and validate an approved draft's email; nothing is sent
 """
 
 from __future__ import annotations
@@ -184,6 +190,47 @@ def cmd_graph(args) -> None:
     print(build_cycle_graph().compile().get_graph().draw_mermaid())
 
 
+def cmd_email_send_auth(args) -> None:
+    from radar.tools import gmail_send
+
+    out = gmail_send.authorize()
+    print(f"sending authorized for {out.get('email')} (scopes: {out.get('scope')}). Sending stays off until you turn it "
+          "on in Settings → Sending; each send still needs your click.")
+
+
+def cmd_email_send_forget(args) -> None:
+    from radar.tools import gmail_send
+
+    print("sending token deleted" if gmail_send.forget() else "no sending token stored")
+
+
+def cmd_send_status(args) -> None:
+    from radar.config import load_config
+    from radar.tools import gmail_send
+
+    for k, v in gmail_send.status(load_config()).items():
+        print(f"{k:16} {v}")
+
+
+def cmd_send_stop(args) -> None:
+    from radar.tools import gmail_send
+
+    gmail_send.set_emergency_stop(not args.off)
+    print("emergency stop lifted" if args.off else "emergency stop ON: nothing can be sent")
+
+
+def cmd_send_dry_run(args) -> None:
+    from radar.config import load_config
+    from radar.tools import gmail_send
+
+    try:
+        out = gmail_send.send_application(args.application_id, load_config(), dry_run=True)
+    except gmail_send.SendRefused as e:
+        print("refused:", "; ".join(e.problems))
+        return
+    print(json.dumps({k: out[k] for k in ("status", "attempt_id", "would_send", "problems", "preview")}, indent=2, default=str))
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="radar")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -206,10 +253,19 @@ def main(argv=None) -> None:
     mb = sub.add_parser("mail-meta-backfill", help="read-only: capture email headers for already imported Gmail jobs")
     mb.add_argument("--limit", type=int, default=500)
     mb.add_argument("--all", action="store_true", help="also refresh jobs that already have headers")
+    sub.add_parser("email-send-auth")
+    sub.add_parser("email-send-forget")
+    sub.add_parser("send-status")
+    ss = sub.add_parser("send-stop")
+    ss.add_argument("--off", action="store_true", help="lift the emergency stop")
+    dr = sub.add_parser("send-dry-run")
+    dr.add_argument("application_id", type=int)
     args = p.parse_args(argv)
     {"run-once": cmd_run_once, "status": cmd_status, "import-text": cmd_import, "graph": cmd_graph,
      "email-auth": cmd_email_auth, "email-status": cmd_email_status, "email-forget": cmd_email_forget,
-     "email-labels": cmd_email_labels, "email-preview": cmd_email_preview, "mail-meta-backfill": cmd_mail_meta_backfill}[args.cmd](args)
+     "email-labels": cmd_email_labels, "email-preview": cmd_email_preview, "mail-meta-backfill": cmd_mail_meta_backfill,
+     "email-send-auth": cmd_email_send_auth, "email-send-forget": cmd_email_send_forget, "send-status": cmd_send_status,
+     "send-stop": cmd_send_stop, "send-dry-run": cmd_send_dry_run}[args.cmd](args)
 
 
 if __name__ == "__main__":
