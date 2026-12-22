@@ -404,6 +404,8 @@ def upsert_job(ctx, fields: dict) -> dict:
         if job.status != "open":
             job.status, job.removed_at, change = "open", None, "reopened"
         job.last_seen_at, job.missed_polls = now, 0
+        if fields.get("mail_meta") and job.mail_meta != fields["mail_meta"]:
+            job.mail_meta = fields["mail_meta"]  # header facts (recipient safety) even when the content is unchanged
         if job.content_hash != h:
             for k, v in fields.items():
                 setattr(job, k, v)

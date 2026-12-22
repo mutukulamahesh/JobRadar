@@ -15,6 +15,7 @@ from radar.config import DATA_DIR, secrets
 from radar.db import session_scope
 from radar.models import Job, NotificationLog, utcnow
 from radar.runtime import AgentContext, AgentResult, tool
+from radar.tools.qa_relevance import feed_clause
 
 NAME = "notification"
 PURPOSE = "Deliver high-priority alerts and daily contract/full-time digests without duplicates"
@@ -89,7 +90,7 @@ def build_digest(cfg: dict) -> tuple[str, int]:
     with session_scope() as s:
         for track, label in (("contract", "Contract / C2C"), ("fulltime", "Full-time")):
             jobs = list(s.scalars(select(Job).where(Job.track == track, Job.status == "open", Job.is_primary.is_(True),
-                                                    Job.eligibility_blocker.is_(None), Job.score.is_not(None),
+                                                    Job.eligibility_blocker.is_(None), feed_clause(cfg), Job.score.is_not(None),
                                                     Job.first_seen_at >= since).order_by(Job.score.desc()).limit(25)))
             total += len(jobs)
             rows = "".join(_row(j) for j in jobs) or "<tr><td colspan=7>No new matches.</td></tr>"
@@ -107,7 +108,7 @@ def process(ctx) -> dict:
     since = utcnow() - timedelta(hours=48)
     with session_scope() as s:
         cands = list(s.scalars(select(Job).where(
-            Job.status == "open", Job.is_primary.is_(True), Job.eligibility_blocker.is_(None),
+            Job.status == "open", Job.is_primary.is_(True), Job.eligibility_blocker.is_(None), feed_clause(ctx.cfg),
             Job.score >= ncfg.get("instant_threshold", 75), Job.first_seen_at >= since).order_by(Job.score.desc())))
         out["instant_candidates"] = len(cands)
         sent = 0

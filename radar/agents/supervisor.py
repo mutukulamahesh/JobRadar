@@ -15,7 +15,8 @@ ALLOWED_TOOLS = ["kb.agent_controls", "kb.source_state", "kb.count_boards_due", 
                  "mail.status"]
 
 DISCOVERY = ["sponsor_discovery", "startup_discovery", "contract_discovery", "email_discovery"]
-DOWNSTREAM = ["career_monitoring", "data_verification", "resume_matching", "opportunity_ranking", "notification"]
+DOWNSTREAM = ["career_monitoring", "data_verification", "resume_matching", "opportunity_ranking", "application_writing",
+              "notification"]
 SOURCES_OF = {"sponsor_discovery": ["gov_inbox"], "startup_discovery": ["yc"], "contract_discovery": ["hn_hiring", "email_inbox"],
               "email_discovery": ["gmail", "outlook"]}
 MAILBOXES = {"gmail", "outlook"}

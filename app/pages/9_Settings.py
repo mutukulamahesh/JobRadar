@@ -1,6 +1,5 @@
 import ui  # noqa: I001
 import hashlib
-import io
 
 import streamlit as st
 import yaml
@@ -74,12 +73,200 @@ def gov_checklist(cfg: dict) -> None:
                 with ui.session_scope() as s:
                     s.get(GovFile, f["id"]).retry_requested = True
                 st.success("Queued. It will be picked up on the next Sponsor Discovery run.")
+FAMILIES = {"qa_architect": "QA Architect", "qa_lead": "QA Lead", "qa_engineer": "QA Engineer", "sdet": "SDET",
+            "test_automation": "Test Automation Engineer", "ai_qa": "AI QA Engineer"}
+LEVELS = ["architect", "lead", "senior", "mid", "junior"]
+
+
+def _rescore_all() -> None:
+    with ui.session_scope() as s:  # re-match, re-select and re-score every open job against the changed resumes
+        from radar.models import Job
+
+        s.query(Job).filter(Job.status == "open").update({Job.needs_scoring: True})
+
+
+def save_resume(cfg: dict, up, profile: str, label: str, families: list[str], level: str, replaces: int | None) -> str:
+    """Store the file privately in data/resumes (git-ignored) and only its extracted skills in the database."""
+    data = up.getvalue()
+    sha = hashlib.sha256(data).hexdigest()
+    from radar.config import config_hash
+    from radar.tools.resumes import resume_text
+
+    skills = extract_skills(resume_text(up.name, data), cfg)
+    with ui.session_scope() as s:
+        if s.query(Resume).filter_by(sha256=sha).first():
+            return "This exact file is already uploaded."
+        old = s.get(Resume, replaces) if replaces else None
+        version = (old.version or 1) + 1 if old else 1
+        safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in up.name)
+        rel = f"resumes/{profile}_v{version}_{safe}"
+        (DATA_DIR / "resumes").mkdir(parents=True, exist_ok=True)
+        (DATA_DIR / rel).write_bytes(data)
+        new = Resume(profile=profile, filename=up.name, sha256=sha, skills=skills, label=label, role_families=families,
+                     seniority=level, active=True, version=version, file_path=rel, skills_key=config_hash(cfg, "skills"))
+        s.add(new)
+        s.flush()
+        if old:
+            old.active, old.replaced_by = False, new.id
+    _rescore_all()
+    return f"Saved v{version}: {len(skills)} skills extracted ({', '.join(skills)})."
+
+
+def resume_tab(cfg: dict) -> None:
+    st.caption("Upload a separate resume per QA role family. Files stay private in `data/resumes` (git-ignored); only the "
+               "**skills found in the file** go into the database. Resumes are never modified. The Resume Selection step "
+               "picks among **active** resumes by skills, role family and seniority.")
+    rows = ui.q("SELECT id, label, profile, filename, role_families, seniority, active, version, replaced_by, uploaded_at, "
+                "json_array_length(skills) AS skills FROM resume ORDER BY active DESC, id DESC")
+    st.dataframe(rows, hide_index=True, width="stretch")
+    with st.form("resume_up"):
+        st.markdown("**Upload or replace a resume**")
+        c1, c2 = st.columns(2)
+        prof = c1.selectbox("Profile (skill template it replaces)", list(cfg["profiles"].keys()),
+                            format_func=lambda k: cfg["profiles"][k].get("label", k))
+        label = c2.text_input("Profile name shown in the Application Center", "")
+        c3, c4 = st.columns(2)
+        fams = c3.multiselect("Target role families", list(FAMILIES), format_func=FAMILIES.get)
+        level = c4.selectbox("Seniority it presents", LEVELS, index=2)
+        active_ids = [int(i) for i in rows[rows["active"] == 1]["id"]] if not rows.empty else []
+        replaces = st.selectbox("Replaces (the old version is deactivated, kept for history)", [None, *active_ids],
+                                format_func=lambda i: "nothing: new resume" if i is None else f"#{i} {rows.set_index('id').loc[i, 'label']}")
+        up = st.file_uploader("Resume (PDF or DOCX)", type=["pdf", "docx"])
+        if st.form_submit_button("Save resume", type="primary") and up:
+            defaults = cfg["profiles"].get(prof, {})
+            msg = save_resume(cfg, up, prof, label or defaults.get("label", prof), fams or list(defaults.get("role_families") or []),
+                              level, replaces)
+            st.success(msg)
+    if not rows.empty:
+        st.markdown("**Edit, activate / deactivate, download**")
+        pick = st.selectbox("Resume", [int(i) for i in rows["id"]], format_func=lambda i: f"#{i} {rows.set_index('id').loc[i, 'label']}")
+        with ui.session_scope() as s:
+            r = s.get(Resume, pick)
+            cur = {"label": r.label or "", "fams": list(r.role_families or []), "level": r.seniority or "senior",
+                   "active": r.active is not False, "path": r.file_path, "name": r.filename}
+        e1, e2, e3 = st.columns([2, 2, 1])
+        nl = e1.text_input("Profile name", cur["label"], key=f"rl_{pick}")
+        nf = e2.multiselect("Role families", list(FAMILIES), default=[f for f in cur["fams"] if f in FAMILIES], format_func=FAMILIES.get, key=f"rf_{pick}")
+        nv = e3.selectbox("Seniority", LEVELS, index=LEVELS.index(cur["level"]) if cur["level"] in LEVELS else 2, key=f"rs_{pick}")
+        b1, b2, b3 = st.columns(3)
+        if b1.button("Save changes", key=f"rsave_{pick}"):
+            with ui.session_scope() as s:
+                r = s.get(Resume, pick)
+                r.label, r.role_families, r.seniority = nl, nf, nv
+            _rescore_all()
+            st.success("Saved; resume selection is re-run on the next cycle.")
+        if b2.button("Deactivate" if cur["active"] else "Activate", key=f"ract_{pick}"):
+            with ui.session_scope() as s:
+                s.get(Resume, pick).active = not cur["active"]
+            _rescore_all()
+            st.rerun()
+        fp = DATA_DIR / cur["path"] if cur["path"] else DATA_DIR / "resumes" / cur["name"]
+        if fp.exists():
+            b3.download_button("Download original", fp.read_bytes(), cur["name"], key=f"rdl_{pick}")
+        else:
+            b3.caption("file not found in data/resumes")
+    st.markdown("**Profile skill templates (used for matching until a resume is uploaded for the profile)**")
+    ptxt = st.text_area("profiles (YAML)", yaml.safe_dump(cfg["profiles"], sort_keys=False), height=260)
+    if st.button("Save profiles"):
+        save_override({"profiles": yaml.safe_load(ptxt)})
+        st.success("Saved.")
+
+
+def search_tab(cfg: dict) -> None:
+    sp = cfg.get("search_profiles") or {}
+    profs = sp.get("profiles") or {}
+    st.markdown("**Search profile** (which roles appear in the feeds, alerts and the Application Center). Other jobs are "
+                "kept, never deleted, and reappear when you switch profile.")
+    keys = list(profs)
+    act = st.radio("Active profile", keys, index=keys.index(sp.get("active")) if sp.get("active") in keys else 0,
+                   format_func=lambda k: profs[k].get("label", k), horizontal=True)
+    if st.button("Activate profile"):
+        save_override({"search_profiles": {"active": act}})
+        st.success("Saved.")
+    counts = ui.q("SELECT coalesce(qa_class,'unclassified') AS qa_class, count(*) AS open_jobs FROM job "
+                  "WHERE status='open' AND is_primary=1 GROUP BY 1 ORDER BY 2 DESC")
+    st.dataframe(counts, hide_index=True)
+    st.divider()
+    st.markdown("**Excluded employers / recruiters**: never drafted, contacted or alerted; hidden from the feeds and listed "
+                "under *Blocked and excluded*. Only identity fields count (company, sender / reply-to address and domain, "
+                "Vendor / Client / Employer lines, forwarded From lines, signature); a passing mention never excludes a job. "
+                "Enter only domains and addresses you know: nothing is guessed. Stored in `data/settings.override.yaml` (git-ignored).")
+    ex = cfg.get("exclusions") or {}
+    emps = ex.get("employers") or []
+    edited = []
+    for i, e in enumerate([*emps, {"name": "", "aliases": [], "domains": [], "emails": []}]):
+        with st.container(border=True):
+            c1, c2 = st.columns(2)
+            name = c1.text_input("Employer name" + (" (new)" if i == len(emps) else ""), e.get("name", ""), key=f"exn_{i}")
+            aliases = c2.text_input("Aliases (comma separated)", ", ".join(e.get("aliases") or []), key=f"exa_{i}")
+            c3, c4 = st.columns(2)
+            doms = c3.text_input("Email domains (comma separated)", ", ".join(e.get("domains") or []), key=f"exd_{i}")
+            mails = c4.text_input("Recruiter addresses (comma separated)", ", ".join(e.get("emails") or []), key=f"exe_{i}")
+            if name.strip():
+                split = lambda v: [x.strip() for x in v.split(",") if x.strip()]  # noqa: E731
+                edited.append({"name": name.strip(), "aliases": split(aliases), "domains": [d.lstrip("@").lower() for d in split(doms)],
+                               "emails": [m.lower() for m in split(mails)]})
+    bs = st.text_area("Blocked senders (one address per line)", "\n".join(ex.get("blocked_senders") or []), height=90)
+    bc = st.text_area("Blocked companies (one name per line)", "\n".join(ex.get("blocked_companies") or []), height=90)
+    if st.button("Save exclusions", type="primary"):
+        import yaml as _y
+
+        from radar.config import OVERRIDE_FILE
+        from radar.tools import exclusions
+
+        # lists are replaced, not merged, so removing an entry really removes it
+        cur = _y.safe_load(OVERRIDE_FILE.read_text(encoding="utf-8")) if OVERRIDE_FILE.exists() else {}
+        cur = cur or {}
+        cur["exclusions"] = {"employers": edited, "blocked_senders": [x.strip().lower() for x in bs.splitlines() if x.strip()],
+                             "blocked_companies": [x.strip() for x in bc.splitlines() if x.strip()]}
+        OVERRIDE_FILE.write_text(_y.safe_dump(cur, sort_keys=False), encoding="utf-8")
+        res = exclusions.apply_all(load_config())
+        st.success(f"Saved and applied: {res['excluded']} jobs excluded, {res['review']} need review.")
+    flagged = ui.q("SELECT id, title, company_name, exclusion_status, exclusion_reason FROM job "
+                   "WHERE exclusion_status IN ('excluded','review') ORDER BY exclusion_status, id DESC")
+    st.markdown(f"**Excluded opportunities view** ({len(flagged)})")
+    st.dataframe(flagged, hide_index=True, width="stretch")
+
+
+def applications_tab(cfg: dict) -> None:
+    a = cfg.get("application") or {}
+    sent = a.get("sentences") or {}
+    st.markdown("**Mode**: A manual (no automatic drafts) · B approval (drafts wait for your approval). Mode C (automatic "
+                "sending) is not available. The radar never sends email: you send approved drafts yourself.")
+    c1, c2, c3 = st.columns(3)
+    mode = c1.selectbox("Mode", ["approval", "manual"], index=0 if a.get("mode", "approval") == "approval" else 1,
+                        format_func={"approval": "B: approval", "manual": "A: manual"}.get)
+    paused = c2.checkbox("Pause automatic drafting", bool(a.get("paused")))
+    per_run = c3.number_input("Drafts per run", 0, 50, int(a.get("drafts_per_run", 10)))
+    st.markdown("**Your details** (stored only in the git-ignored override file)")
+    d1, d2 = st.columns(2)
+    name = d1.text_input("Name for the signature", a.get("sender_name", ""))
+    phone = d2.text_input("Phone (optional)", a.get("phone", ""))
+    own = st.text_input("Your own email addresses (comma separated; never used as a recipient)", ", ".join(a.get("own_addresses") or []))
+    st.markdown("**Approved sentences**, used only when relevant")
+    labels = {"c2c": "C2C confirmed", "c2c_unknown": "Contract, C2C not stated (question)", "h1b": "Full-time (H-1B transfer)",
+              "location": "Location (only for onsite / hybrid roles near you)", "closing": "Closing", "signature": "Sign-off line"}
+    new = {k: st.text_input(v, sent.get(k, ""), key=f"sent_{k}") for k, v in labels.items()}
+    r1, r2, r3 = st.columns(3)
+    mx = r1.number_input("Maximum words", 40, 300, int(a.get("max_words", 120)))
+    lo = r2.number_input("Minimum resume score (below = resume missing)", 0.0, 1.0, float(a.get("min_resume_score", 0.35)), 0.05)
+    hi = r3.number_input("Auto resume score (at or above = use as-is)", 0.0, 1.0, float(a.get("auto_resume_score", 0.55)), 0.05)
+    banned = st.text_area("Phrases never used (one per line)", "\n".join(a.get("banned_phrases") or []), height=100)
+    if st.button("Save application settings", type="primary"):
+        save_override({"application": {
+            "mode": mode, "paused": paused, "drafts_per_run": int(per_run), "sender_name": name.strip(), "phone": phone.strip(),
+            "own_addresses": [x.strip().lower() for x in own.split(",") if x.strip()], "sentences": new, "max_words": int(mx),
+            "min_resume_score": float(lo), "auto_resume_score": float(hi),
+            "banned_phrases": [x.strip() for x in banned.splitlines() if x.strip()]}})
+        st.success("Saved. New drafts use these settings; pending drafts can be regenerated in the Application Center.")
+
+
 cfg = load_config()
 st.caption("Changes are saved to `data/settings.override.yaml` (merged over config/radar.yaml) and picked up by the worker "
            "on its next cycle; no restart or code change needed. Changing weights/preferences triggers re-scoring.")
 
 tabs = st.tabs(["Preferences", "Ranking weights", "Roles & keywords", "Resumes", "Sources & schedules",
-                "Notifications", "Government data", "Credentials"])
+                "Notifications", "Government data", "Credentials", "Search profile & exclusions", "Applications"])
 
 with tabs[0]:
     s, ft, ct = cfg["search"], cfg["tracks"]["fulltime"], cfg["tracks"]["contract"]
@@ -145,38 +332,7 @@ with tabs[2]:
             st.error(f"Invalid: {e}")
 
 with tabs[3]:
-    st.caption("Upload PDF/DOCX resumes and assign each to a profile. Only extracted **skills** are stored in the database; "
-               "the file stays in data/resumes (git-ignored). Matching uses only skills actually found in your resume.")
-    prof = st.selectbox("Profile", list(cfg["profiles"].keys()), format_func=lambda k: cfg["profiles"][k].get("label", k))
-    up = st.file_uploader("Resume (PDF or DOCX)", type=["pdf", "docx"])
-    if up and st.button("Add resume"):
-        data = up.getvalue()
-        if up.name.lower().endswith(".pdf"):
-            from pypdf import PdfReader
-
-            text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(data)).pages)
-        else:
-            import docx
-
-            text = "\n".join(p.text for p in docx.Document(io.BytesIO(data)).paragraphs)
-        skills = extract_skills(text, cfg)
-        (DATA_DIR / "resumes").mkdir(parents=True, exist_ok=True)
-        (DATA_DIR / "resumes" / up.name).write_bytes(data)
-        with ui.session_scope() as s:
-            sha = hashlib.sha256(data).hexdigest()
-            if not s.query(Resume).filter_by(sha256=sha).first():
-                s.add(Resume(profile=prof, filename=up.name, sha256=sha, skills=skills))
-        with ui.session_scope() as s:  # re-match and re-score every open job against the new resume
-            from radar.models import Job
-
-            s.query(Job).filter(Job.status == "open").update({Job.needs_scoring: True})
-        st.success(f"Extracted {len(skills)} skills: {', '.join(skills)}")
-    st.dataframe(ui.q("SELECT id, profile, filename, skills, uploaded_at FROM resume ORDER BY id DESC"), hide_index=True, width="stretch")
-    st.markdown("**Profile skill lists (used until a resume is uploaded for the profile)**")
-    ptxt = st.text_area("profiles (YAML)", yaml.safe_dump(cfg["profiles"], sort_keys=False), height=300)
-    if st.button("Save profiles"):
-        save_override({"profiles": yaml.safe_load(ptxt)})
-        st.success("Saved.")
+    resume_tab(cfg)
 
 with tabs[4]:
     src = cfg["sources"]
@@ -246,3 +402,9 @@ with tabs[7]:
         save_override({"sources": {"gmail": {"labels": [x.strip() for x in glabels.split(",") if x.strip()], "search_all_mail": gall},
                                    "outlook": {"folders": [x.strip() for x in ofolders.split(",") if x.strip()]}}})
         st.success("Saved.")
+
+with tabs[8]:
+    search_tab(cfg)
+
+with tabs[9]:
+    applications_tab(cfg)

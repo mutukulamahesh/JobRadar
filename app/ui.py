@@ -17,8 +17,8 @@ from sqlalchemy import select, text  # noqa: E402
 from radar.db import get_engine, session_scope  # noqa: E402
 from radar.models import Application, ApplicationEvent, Job, JobMatch, utcnow  # noqa: E402
 
-APP_STATUSES = ["discovered", "shortlisted", "application_prepared", "applied", "recruiter_contacted", "screening",
-                "interview", "offer", "rejected", "withdrawn"]
+APP_STATUSES = ["discovered", "shortlisted", "application_prepared", "applied", "recruiter_contacted", "recruiter_responded",
+                "screening", "interview", "offer", "rejected", "withdrawn"]
 
 
 def page(title: str, icon: str = "📡") -> None:
@@ -36,9 +36,24 @@ def scalar(sql: str, **params):
         return c.execute(text(sql), params).scalar()
 
 
+def active_profile() -> tuple[str, list[str]]:
+    from radar.config import load_config
+    from radar.tools.qa_relevance import active_classes
+
+    cfg = load_config()
+    sp = cfg.get("search_profiles") or {}
+    key = sp.get("active") or "qa_focus"
+    return (sp.get("profiles") or {}).get(key, {}).get("label", key), active_classes(cfg)
+
+
 @st.cache_data(ttl=20)
 def load_jobs(track: str | None = None) -> pd.DataFrame:
-    where = "WHERE j.status = 'open' AND j.is_primary = 1" + (" AND j.track = :track" if track else "")
+    """Open primary jobs of the active search profile (Settings → Search profile); excluded employers are hidden
+    here and listed in the Application Center under "Blocked and excluded"."""
+    _, classes = active_profile()
+    cls = ", ".join("'" + c.replace("'", "") + "'" for c in classes) or "''"
+    where = (f"WHERE j.status = 'open' AND j.is_primary = 1 AND (j.qa_class IS NULL OR j.qa_class IN ({cls})) "
+             "AND coalesce(j.exclusion_status, 'none') != 'excluded'" + (" AND j.track = :track" if track else ""))
     df = q(f"""
         SELECT j.id, j.score, j.title, j.company_name AS company, j.track, j.arrangement, j.location, j.workplace,
                j.is_us, j.is_dfw, j.salary_min, j.salary_max, j.rate_min, j.rate_max, j.comp_text, j.duration,
@@ -46,7 +61,7 @@ def load_jobs(track: str | None = None) -> pd.DataFrame:
                c.team_size, c.funding_stage, j.role_family, j.best_profile, j.match_score, j.posted_at,
                j.first_seen_at, j.apply_url, j.source, j.eligibility_blocker AS blocker, j.verification_status AS verified,
                j.contact_email, a.status AS app_status, j.c2c_status AS c2c, j.availability, j.match_basis,
-               j.message_ref, j.dup_candidates
+               j.message_ref, j.dup_candidates, j.qa_class, j.exclusion_status
         FROM job j LEFT JOIN company c ON c.id = j.company_id LEFT JOIN application a ON a.job_id = j.id
         {where} ORDER BY j.score DESC NULLS LAST""", **({"track": track} if track else {}))
     for col in ("posted_at", "first_seen_at"):
@@ -58,6 +73,7 @@ def load_jobs(track: str | None = None) -> pd.DataFrame:
     df["possible_dup"] = df["dup_candidates"].map(lambda v: "possible duplicate" if v not in (None, "", "[]") else "")
     df["match_basis"] = df["match_basis"].map(lambda b: BASIS.get(b, "-") if isinstance(b, str) else "-")
     df["c2c"] = df["c2c"].map(lambda v: C2C.get(v, "") if isinstance(v, str) else "")
+    df["qa_fit"] = df["qa_class"].map(lambda v: QA_FIT.get(v, "-") if isinstance(v, str) else "-")
     return df
 
 
@@ -65,6 +81,7 @@ def load_jobs(track: str | None = None) -> pd.DataFrame:
 AVAILABILITY = {"open_confirmed": "open (confirmed)", "link_accessible": "link works (not confirmed open)",
                 "unknown": "unknown", "closed": "closed"}
 BASIS = {"resume": "your resume", "template": "profile template (no resume uploaded)"}
+QA_FIT = {"qa": "QA", "ai_quality": "AI QA", "uncertain": "uncertain (review)", "non_qa": "not QA"}
 C2C = {"confirmed": "C2C ✓", "conditional": "C2C conditional", "excluded": "no C2C", "unknown": "C2C unknown"}
 
 
@@ -121,8 +138,10 @@ def filters(df: pd.DataFrame, key: str) -> pd.DataFrame:
 
 def job_table(df: pd.DataFrame, key: str, track: str | None = None) -> None:
     view = filters(df, key)
-    st.caption(f"{len(view)} of {len(df)} open opportunities · dates are UTC · 'first seen' means the posting date is unverified")
-    cols = ["score", "title", "company", "comp", "location", "workplace", "arrangement" if track != "fulltime" else "h1b_job",
+    label, _ = active_profile()
+    st.caption(f"{len(view)} of {len(df)} open opportunities · search profile: **{label}** (change in Settings) · "
+               "dates are UTC · 'first seen' means the posting date is unverified")
+    cols = ["score", "title", "qa_fit", "company", "comp", "location", "workplace", "arrangement" if track != "fulltime" else "h1b_job",
             "c2c" if track != "fulltime" else "h1b_employer", "h1b_employer" if track != "contract" else "duration",
             "posted", "date_basis", "match_score", "best_profile", "match_basis", "source", "verified", "availability",
             "possible_dup", "app_status", "blocker", "apply_url"]
@@ -139,6 +158,7 @@ def job_table(df: pd.DataFrame, key: str, track: str | None = None) -> None:
             "match_score": st.column_config.NumberColumn("Skill match", format="%.2f"),
             "h1b_job": "H-1B (job text)", "h1b_employer": "H-1B (employer history)", "best_profile": "Best profile",
             "match_basis": "Matched against", "c2c": "C2C", "availability": "Availability", "possible_dup": "Duplicate?",
+            "qa_fit": "QA fit",
         })
     sel = [int(view.iloc[i]["id"]) for i in event.selection.rows] if event and event.selection else []
     b1, b2, _ = st.columns([1, 1, 4])
@@ -191,6 +211,14 @@ def job_detail(job_id: int) -> None:
                         f"**C2C: {C2C.get(j.c2c_status, '-')}**: the posting does not mention C2C; ask the recruiter.")
             for e in j.c2c_evidence or []:
                 st.markdown(f"- “{e}”")
+        if j.qa_class:
+            st.markdown(f"**QA fit:** {QA_FIT.get(j.qa_class, j.qa_class)}: " + "; ".join(j.qa_reasons or []))
+        if j.exclusion_status in ("excluded", "review"):
+            st.error(f"**Exclusion ({j.exclusion_status}):** {j.exclusion_reason}")
+        elif j.exclusion_reason:
+            st.caption(j.exclusion_reason)
+        if j.resume_recommendation:
+            st.markdown(f"**Resume selection:** {j.resume_recommendation} ({j.resume_confidence or '-'} confidence): {j.resume_reason}")
         if j.dup_candidates:
             st.warning("Possible duplicate of job " + ", ".join(f"#{i}" for i in j.dup_candidates) +
                        ": it matches more than one distinct opening, so it is shown separately.")

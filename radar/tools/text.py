@@ -457,6 +457,8 @@ C2C_CONDITION = re.compile(
 W2_ONLY = re.compile(r"\bw-?2\s*(?:\(\s*)?(?:only|candidates only|employees only|basis only)\b|\bonly\s+(?:on\s+)?w-?2\b|"
                      r"\b(?:no|not)\s+(?:third[- ]part(?:y|ies)|3rd[- ]part(?:y|ies)|vendors?|layers?|sub-?vendors?|"
                      r"subcontractors?|agencies|staffing (?:firms|agencies))\b|\bdirect (?:candidates|applicants) only\b", re.I)
+# an empty form field the candidate fills in ("Hourly rate on C2C/W2:", "Tax terms (W2/C2C):"): not a statement
+C2C_FIELD_LABEL = re.compile(r"^\s*(?:/\s*(?:w-?2|1099|c2h|c2c|corp[- ]to[- ]corp)\s*)*\)?\s*:\s*(?:[_\s.-]*$|[A-Z][\w /()-]{0,30}:)", re.I)
 CLAUSE_SPLIT = re.compile(r"[\n;!?|•]+|(?<!\b[A-Z][a-z])(?<!\b[A-Z])\.(?=\s|$)")
 P_NO_1099 = re.compile(r"\b(?:no|not)\s+(?:[\w-]+\s*/\s*){0,2}1099\b|\b1099\s*(?:is\s+|are\s+)?not\s+(?:allowed|accepted|an option)", re.I)
 
@@ -482,6 +484,8 @@ def analyze_c2c(text: str) -> C2CEvidence:
         mentions = list(P_C2C_TERM.finditer(cl))
         for m in mentions:
             before, after = cl[:m.start()], cl[m.end():]
+            if C2C_FIELD_LABEL.match(after):
+                continue
             if C2C_NEG_BEFORE.search(before[-60:]) or C2C_NEG_AFTER.search(after[:80]):
                 neg.append(quote)
                 break

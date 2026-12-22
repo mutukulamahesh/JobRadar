@@ -46,6 +46,16 @@ roles:
       - '\bquality engineering (lead|manager)\b'
       - '\btest\s+(automation\s+)?(engineer|lead|manager)\b'
       - '\b(test|qa) automation\b'
+      - '\bqa\s+engineering\b'
+      - '\bquality engineering (director|head)\b|\b(director|head) of (quality|qa|testing)\b'
+      - '\b(qa|test|testing|quality)\s+modernization\b'
+      - '\btester\b'
+      - '\b(playwright|selenium|tosca|cypress|appium|katalon|uft)\b'
+      - '\btesting\s*(&|and)?\s*(automation\s+)?(lead|manager|architect|engineer)\b'
+      - '\b(e2e|end[- ]to[- ]end)\b.{0,20}\btest'
+      - '\bautomation\s+(architect|lead)\b'
+      - '\b(java|python)\s+automation\b'
+      - '\bdevelop(er|ment)\s+(in\s+)?test\b'
   ai_quality:
     label: AI Quality & Evaluation
     resume_profile: ai_qa
@@ -55,6 +65,9 @@ roles:
       - '\beval(uation)?s?\s+engineer'
       - '\bagentic\s+(ai\s+)?(qa|test|tester|quality)'
       - '\bai\s+test\s+architect'
+      - '\bai\s+test(ing|er)?\b'
+      - '\b(qa|sdet|tester|testing|quality)\b.*\b(ai|llm|genai|agentic)\b'
+      - '\b(ai|llm|genai|agentic)\b.*\b(qa|sdet|tester|testing)\b'
   ai_engineering:
     label: AI Engineering
     resume_profile: ai_engineer
@@ -91,6 +104,68 @@ title_excludes:
   - '\bquality (control|inspector|technician)\b'
   - '\b(rf|radio|firmware|embedded|silicon|asic|fpga|pcb|battery|optical|wireless|antenna|validation lab)\b.*\b(test|qa|quality|validation)\b'
   - '\b(customer|patient) (success|care)\b'
+
+# QA-focused discovery (Phase 1). Search profiles decide which classes appear in the default feeds; jobs of
+# other classes are kept (never deleted) and reappear when you activate another profile in Settings.
+search_profiles:
+  active: qa_focus
+  profiles:
+    qa_focus: {label: 'QA & test roles (default)', qa_classes: [qa, ai_quality, uncertain]}
+    all: {label: 'All discovered roles', qa_classes: [qa, ai_quality, uncertain, non_qa]}
+
+# Deterministic QA relevance: title + responsibilities + skills (testing work often sits under other titles).
+qa_relevance:
+  # physical / hardware testing: never software QA unless the description is clearly software testing
+  hardware_titles: '\b(propulsion|avionics|mechatronics?|structures?|subsystem|instrumentation|manufactur\w*|hardware|mechanical|electrical|rf|battery|vehicle|space|spacecraft|flight|satellite|aerospace|reliability test|integration\s*(&|and)\s*test|r&d test|build quality|quality systems|supplier|systems engineering|lab)\b'
+  # description context that makes a generic 'Quality Engineer' / 'Test Engineer' title a hardware role
+  hardware_context: '\b(rockets?|launch vehicles?|aerospace|spacecraft|satellites?|propulsion|avionics|manufacturing|factory|semiconductors?|medical devices?|automotive|aircraft|machining|welding)\b'
+  # skills that only testing roles ask for (keys of config/skills.yaml)
+  testing_skills: [selenium, playwright, cypress, appium, webdriverio, rest_assured, postman, karate, contract_testing, testng_junit, bdd_cucumber, performance_testing, test_strategy, framework_design, test_management, tosca, test_automation, regression_testing]
+  responsibilities:
+    - '\b(write|writing|build|building|develop|developing|design|designing|own|owning|maintain|maintaining)\b[^.\n]{0,40}\b(automated tests?|test (automation|suites?|cases?|plans?|frameworks?|strateg\w+))'
+    - '\b(test|qa|quality) (strategy|automation|engineering|process(es)?|practices?|coverage)\b'
+    - '\b(regression|end[- ]to[- ]end|e2e|integration|functional|api) test(ing|s)?\b'
+    - '\bquality assurance\b'
+    - '\b(defects?|bugs?) (triage|tracking|reports?)\b'
+  ai_testing_signals: [llm_evaluation, llm, agents, rag, prompt_engineering]
+  other_title_min_signals: 4     # testing signals needed to treat e.g. "Software Engineer" as a QA role
+  other_title_review_signals: 2  # fewer than this -> not QA; in between -> uncertain (manual review)
+
+# Employers and recruiters you never want contacted (Phase 1). Matched on identity fields only (company,
+# sender / reply-to address and domain, Vendor/Client/Employer lines, signature, forwarded original):
+# a passing mention in a job description never excludes a job. Configure in Settings (stored in
+# data/settings.override.yaml, git-ignored). Example: {name: Example Staffing, aliases: [Example Staffing LLC],
+# domains: [example.com], emails: [recruiter@example.com]}
+exclusions:
+  employers: []
+  blocked_senders: []      # individual addresses (Application Center: Block sender)
+  blocked_companies: []    # names (Application Center: Block company)
+
+# Application writing + Application Center (Phase 3). Nothing is ever sent by the radar: approved drafts are
+# ready for you to send yourself. Mode 'auto' is not available.
+application:
+  mode: approval           # manual: no drafts are generated | approval: drafts wait for your approval
+  paused: false            # pause automatic drafting
+  drafts_per_run: 10
+  min_resume_score: 0.35   # below this the resume is treated as missing (manual review)
+  auto_resume_score: 0.55  # at or above (with high confidence) the selected resume is recommended as-is
+  own_addresses: []        # your own mailboxes; mail from them is never a recipient (Gmail -from: terms also count)
+  max_words: 120
+  sender_name: ''          # set in Settings
+  phone: ''                # optional, set in Settings
+  sentences:               # used only when relevant; editable in Settings
+    c2c: 'I am interested in pursuing this opportunity on a C2C basis through my current employer.'
+    c2c_unknown: 'Could you please confirm if C2C is an option for this position?'
+    h1b: 'I am currently on H-1B and would require an H-1B transfer for a full-time opportunity.'
+    location: ''           # e.g. 'I am based in <city>, <state>.' (only added for onsite/hybrid roles near you)
+    closing: 'Please find my resume attached. Let me know if we can connect to discuss the opportunity.'
+    signature: 'Thanks,'   # your name is added from sender_name
+  banned_phrases: [passionate, rockstar, ninja, guru, synergy, world-class, 'perfect fit', 'perfect match', 'dream job', 'I am confident', 'thrilled', 'excited to', 'leverage my', 'proven track record', 'results-driven', 'go-getter', 'hit the ground running']
+
+# Optional language-model provider for future evaluation. 'none' = deterministic templates only (no paid API,
+# no local model required).
+llm:
+  provider: none
 
 seniority:
   boost: ['\b(senior|sr\.?|staff|principal|lead|architect|head of)\b']

@@ -28,6 +28,21 @@ def job_dict(j: Job) -> dict:
                                         "sponsorship_flags", "role_family", "role_relevance")}
 
 
+@tool("rank.apply_exclusions", category="rank", description="Re-check excluded employers / recruiters on identity fields")
+def apply_exclusions(ctx) -> dict:
+    from radar.tools import exclusions
+
+    return exclusions.apply_all(ctx.cfg)
+
+
+@tool("rank.group_requirements", category="rank", description="Group the same client requirement sent by several vendors")
+def group_requirements(ctx) -> dict:
+    from radar.tools.applications import assign_requirement_keys
+
+    with session_scope() as s:
+        return {"changed": assign_requirement_keys(s)}
+
+
 @tool("rank.score_pending", category="rank", description="Score jobs needing (re)scoring")
 def score_pending(ctx, rescore_all: bool = False) -> dict:
     cfg = ctx.cfg
@@ -46,6 +61,8 @@ def score_pending(ctx, rescore_all: bool = False) -> dict:
                 if m:
                     match = {"total": m.total, "explanation": m.explanation}
             r = score_job(job_dict(job), company_dict(companies.get(job.company_id)), cfg, match)
+            if job.exclusion_status == "excluded":  # never recommended, alerted or drafted (kept for the excluded view)
+                r["blocker"] = "excluded employer / recruiter"
             changed = job.score != r["total"]
             job.score, job.score_components, job.score_explanation = r["total"], r["components"], r["explanation"]
             job.eligibility_blocker, job.scored_config, job.needs_scoring = r["blocker"], h, False
@@ -60,7 +77,10 @@ def score_pending(ctx, rescore_all: bool = False) -> dict:
 
 
 def run(ctx: AgentContext, state: dict) -> AgentResult:
+    ex = ctx.call("rank.apply_exclusions")
+    ctx.call("rank.group_requirements")
     r = ctx.call("rank.score_pending", rescore_all=NAME in (state.get("forced_agents") or []))
+    r["excluded"], r["exclusion_review"] = ex["excluded"], ex["review"]
     return AgentResult(agent=NAME, status="success",
                        summary=f"scored {r['scored']} jobs ({r['high_priority']} high priority, {r['blocked']} with eligibility blockers)",
                        metrics=r)

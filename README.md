@@ -47,16 +47,26 @@ One-off and diagnostic commands:
 |---|---|---|
 | DOL LCA / PERM disclosure files (FY2024–FY2026, `.xlsx`) and the USCIS H-1B Employer Data Hub export | `data/gov/inbox/` (keep the original file names, e.g. `LCA_Disclosure_Data_FY2026_Q4.xlsx`) | dol.gov and uscis.gov block automated downloads (Akamai 403). The radar does not circumvent that. Download in your browser; the next cycle ingests them. Exact links are in **Settings → Government data**. |
 | Recruiter requirement emails, job-alert emails | Save as `.eml` or `.txt` into `data/inbox/email/`, or paste on the **Contract/C2C** page | No scraping of LinkedIn, Dice or Indeed. Alerts arrive through your own inbox. IMAP is planned. |
-| Resumes (PDF / DOCX) | **Settings → Resumes** | Only extracted skills are stored, never the resume text. Files stay out of Git. |
+| Resumes (PDF / DOCX) | **Settings → Resumes** | One resume per profile (QA Architect, QA Lead, QA Engineer, SDET, Test Automation, AI QA): upload, replace (new version), activate/deactivate, download. Originals stay in `data/resumes/` (git-ignored) and are never modified; only metadata and extracted skills go to the DB. |
 | SMTP for the daily digest email | `.env` (`RADAR_SMTP_*`) | Credentials. Until set, the digest is written to `data/digests/`. |
 
 ## Dashboard pages
 
-All Opportunities (Home) · Contract/C2C · Full-Time · H-1B Sponsors · Startup Radar · Company Watchlist · Agent Operations · Agent Evaluation · Applications & Follow-ups · Settings. All numbers come from the database; nothing is demo data.
+**Application Center** (primary daily view: ready / clarification / manual review / resume missing / drafts / applied / responded / interview / blocked, with the reason for each) · All Opportunities (Home) · Contract/C2C · Full-Time · H-1B Sponsors · Startup Radar · Company Watchlist · Agent Operations · Agent Evaluation · Applications & Follow-ups · Settings. All numbers come from the database; nothing is demo data.
 
 ## Configuration
 
 `config/radar.yaml` (roles, title excludes, rates, salaries, locations, ranking weights, schedules, notifications) and `config/skills.yaml` (skill taxonomy and default profiles). The **Settings** page writes overrides to `data/settings.override.yaml`, so no code changes are needed. Changing roles, skills or excludes automatically re-derives stored jobs on the next cycle.
+
+## Search profile, exclusions and applications (Phases 1–3)
+
+- **Search profile** (Settings → Search profile & exclusions): the default `qa_focus` profile shows QA / test / AI-quality roles, judged on responsibilities and skills, not titles only. Hidden roles (pure AI development, DevOps, hardware, unrelated) stay in the DB; switch to `all` to see them.
+- **Exclusions:** add employers (name, aliases, domains, emails), blocked senders and blocked companies. Excluded jobs never get drafts or sends; uncertain matches go to manual review. Nothing is guessed: add domains yourself.
+- **Applications** (Settings → Applications): mode A manual / B approval (default) / C auto (disabled, falls back to B), pause switch, your name, phone, the template sentences and banned phrases. Drafts are deterministic templates, no LLM required (`llm.provider: none`).
+- `python -m radar.cli mail-meta-backfill` reads Gmail headers (read-only, metadata format) for jobs found before headers were stored, so recipients and exclusions use the real sender. Run it once after upgrading.
+- Nothing is sent from the app: "Mark as sent" only records that you sent it yourself, after a pre-send check.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the agents fit together.
 
 ## Troubleshooting
 

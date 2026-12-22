@@ -226,6 +226,22 @@ def _ms_to_dt(ms) -> datetime | None:
         return None
 
 
+META_HEADERS = ("From", "Reply-To", "List-Id", "List-Unsubscribe", "Precedence", "Message-ID", "Subject", "Auto-Submitted")
+
+
+def mail_meta_from_headers(headers: dict, thread_id: str | None = None) -> dict:
+    """Header facts needed to choose a safe recipient later (headers: lower-cased name -> value). No body text."""
+    from email.utils import getaddresses, parseaddr
+
+    name, addr = parseaddr(headers.get("from") or "")
+    reply = [a for _, a in getaddresses([headers.get("reply-to") or ""]) if a]
+    bulk = (headers.get("precedence") or "").lower() in ("bulk", "list", "junk")
+    return {"from_email": addr.lower() or None, "from_name": name or None, "reply_to": reply[0].lower() if reply else None,
+            "list_id": headers.get("list-id") or None, "bulk": bulk or bool(headers.get("list-unsubscribe")),
+            "auto_submitted": (headers.get("auto-submitted") or "no").lower() != "no",
+            "message_id": headers.get("message-id") or None, "thread_id": thread_id, "subject": headers.get("subject") or ""}
+
+
 def gmail_get(ctx, mid: str) -> dict:
     m = _get(ctx, "gmail", f"{GMAIL_API}/messages/{quote(mid)}?format=full")
     headers = {h["name"].lower(): h["value"] for h in (m.get("payload") or {}).get("headers") or []}
@@ -234,7 +250,21 @@ def gmail_get(ctx, mid: str) -> dict:
     # sender and can be anything, so it is never used for sync or freshness.
     return {"id": mid, "ref": f"gmail:{mid}", "subject": headers.get("subject", ""), "sender": headers.get("from"),
             "date": _ms_to_dt(m.get("internalDate")), "text": text, "html": html,
-            "web_url": f"https://mail.google.com/mail/u/0/#all/{mid}"}
+            "web_url": f"https://mail.google.com/mail/u/0/#all/{mid}",
+            "meta": mail_meta_from_headers(headers, m.get("threadId"))}
+
+
+def gmail_get_meta(ctx, mid: str) -> dict:
+    """Headers only (format=metadata): used to backfill mail_meta for jobs imported before it existed."""
+    q = urlencode([("format", "metadata"), *[("metadataHeaders", h) for h in META_HEADERS]])
+    m = _get(ctx, "gmail", f"{GMAIL_API}/messages/{quote(mid)}?{q}")
+    headers = {h["name"].lower(): h["value"] for h in (m.get("payload") or {}).get("headers") or []}
+    return mail_meta_from_headers(headers, m.get("threadId"))
+
+
+def gmail_profile_email(ctx) -> str | None:
+    """The connected mailbox's own address (gmail.readonly allows users/me/profile)."""
+    return (_get(ctx, "gmail", f"{GMAIL_API}/profile").get("emailAddress") or "").lower() or None
 
 
 WELL_KNOWN_FOLDERS = {"inbox", "junkemail", "archive", "sentitems", "deleteditems", "drafts"}
@@ -283,14 +313,18 @@ def outlook_list_ids(ctx, since: datetime, max_ids: int) -> tuple[list[dict], bo
 
 def outlook_get(ctx, mid: str) -> dict:
     m = _get(ctx, "outlook", f"{GRAPH_API}/messages/{quote(mid)}?" + urlencode(
-        {"$select": "id,internetMessageId,subject,from,receivedDateTime,body,webLink"}))
+        {"$select": "id,internetMessageId,subject,from,replyTo,conversationId,receivedDateTime,body,webLink"}))
     body = m.get("body") or {}
     is_html = (body.get("contentType") or "").lower() == "html"
     frm = (m.get("from") or {}).get("emailAddress") or {}
     sender = f"{frm.get('name', '')} <{frm.get('address', '')}>".strip() if frm else None
     return {"id": m["id"], "ref": f"outlook:{m.get('internetMessageId') or m['id']}", "subject": m.get("subject") or "",
             "sender": sender, "date": _graph_dt(m.get("receivedDateTime")), "text": "" if is_html else body.get("content", ""),
-            "html": body.get("content", "") if is_html else "", "web_url": m.get("webLink")}
+            "html": body.get("content", "") if is_html else "", "web_url": m.get("webLink"),
+            "meta": {"from_email": (frm.get("address") or "").lower() or None, "from_name": frm.get("name") or None,
+                     "reply_to": next(((r.get("emailAddress") or {}).get("address", "").lower() for r in m.get("replyTo") or []), None),
+                     "list_id": None, "bulk": False, "auto_submitted": False, "message_id": m.get("internetMessageId"),
+                     "thread_id": m.get("conversationId"), "subject": m.get("subject") or ""}}
 
 
 @tool("mail.list_ids", category="mail", description="List message ids in the selected labels/folders since a time (read-only)", log_calls=True)
@@ -299,6 +333,18 @@ def mail_list_ids(ctx, provider: str, since_iso: str, max_ids: int = 5000) -> di
     fn = gmail_list_ids if provider == "gmail" else outlook_list_ids
     items, truncated = fn(ctx, datetime.fromisoformat(since_iso), int(max_ids))
     return {"items": items, "truncated": truncated}
+
+
+@tool("mail.get_meta", category="mail", description="Read one message's headers only (read-only)", log_calls=False)
+def mail_get_meta(ctx, provider: str, message_id: str) -> dict:
+    if provider != "gmail":
+        raise ValueError("header backfill is implemented for Gmail only")
+    return gmail_get_meta(ctx, message_id)
+
+
+@tool("mail.profile_email", category="mail", description="The connected mailbox's own address (read-only)", log_calls=False)
+def mail_profile_email(ctx, provider: str) -> str | None:
+    return gmail_profile_email(ctx) if provider == "gmail" else None
 
 
 @tool("mail.get_message", category="mail", description="Read one message (read-only)", log_calls=False)

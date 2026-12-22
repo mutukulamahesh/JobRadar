@@ -1,0 +1,13 @@
+{"id": "rs00", "title": "QA Engineer", "skills": ["selenium", "playwright", "java", "api_testing", "regression_testing", "sql"], "qa_class": "qa", "expected": "qa_engineer"}
+{"id": "rs01", "title": "Senior QA Engineer", "skills": ["selenium", "java", "api_testing", "test_automation", "sql", "postman"], "qa_class": "qa", "expected": "qa_engineer"}
+{"id": "rs02", "title": "Software QA Engineer", "skills": ["selenium", "postman", "api_testing", "regression_testing"], "qa_class": "qa", "expected": "qa_engineer"}
+{"id": "rs03", "title": "Principal QA Architect", "skills": ["selenium", "playwright", "test_strategy", "framework_design", "ci_cd", "leadership"], "qa_class": "qa", "expected": "qa_architect"}
+{"id": "rs04", "title": "Test Automation Architect", "skills": ["playwright", "selenium", "framework_design", "test_strategy", "ci_cd", "java"], "qa_class": "qa", "expected": "qa_architect"}
+{"id": "rs05", "title": "QA Lead", "skills": ["selenium", "java", "api_testing", "test_strategy", "leadership", "test_management"], "qa_class": "qa", "expected": "qa_lead"}
+{"id": "rs06", "title": "Quality Engineering Manager", "skills": ["test_strategy", "leadership", "test_management", "ci_cd"], "qa_class": "qa", "expected": "qa_lead"}
+{"id": "rs07", "title": "Senior SDET", "skills": ["java", "rest_assured", "api_testing", "framework_design", "docker", "ci_cd"], "qa_class": "qa", "expected": "sdet"}
+{"id": "rs08", "title": "Software Engineer in Test", "skills": ["python", "pytest", "api_testing", "docker", "framework_design"], "qa_class": "qa", "expected": "sdet"}
+{"id": "rs09", "title": "Test Automation Engineer", "skills": ["selenium", "cypress", "javascript", "test_automation", "bdd_cucumber", "jenkins"], "qa_class": "qa", "expected": "test_automation"}
+{"id": "rs10", "title": "Automation Tester", "skills": ["selenium", "java", "test_automation", "regression_testing", "testng_junit"], "qa_class": "qa", "expected": "test_automation"}
+{"id": "rs11", "title": "LLM Evaluation Engineer", "skills": ["python", "llm_evaluation", "llm", "agents", "pytest"], "qa_class": "ai_quality", "expected": "ai_qa"}
+{"id": "rs12", "title": "Agentic AI QA Engineer", "skills": ["playwright", "llm", "agents", "llm_evaluation", "python"], "qa_class": "ai_quality", "expected": "ai_qa"}

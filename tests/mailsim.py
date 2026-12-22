@@ -16,6 +16,10 @@ import httpx
 
 from radar.tools import mail
 
+# Default receive time: yesterday, so default messages always fall inside the connectors' first-sync window
+# (a fixed date made these tests fail once it was more than initial_lookback_days in the past).
+RECENT = (datetime.now(timezone.utc) - timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+
 
 def _b64(s: str) -> str:
     return base64.urlsafe_b64encode(s.encode()).decode().rstrip("=")
@@ -31,7 +35,7 @@ class FakeGmail:
     def add(self, n: int, subject: str, sender: str, text: str = "", html: str = "", received: datetime | None = None,
             labels=("Label_1",), date_header: str = "Mon, 01 Jan 2035 00:00:00 +0000") -> str:
         """date_header deliberately wrong by default: the connector must use internalDate."""
-        received = received or datetime(2026, 12, 15, tzinfo=timezone.utc) + timedelta(minutes=n)
+        received = received or RECENT + timedelta(minutes=n)
         ms = int(received.replace(tzinfo=received.tzinfo or timezone.utc).timestamp() * 1000)
         mid = f"{ms:011x}{n:05x}"  # Gmail-like: grows with time
         parts = ([{"mimeType": "text/plain", "body": {"data": _b64(text)}}] if text else []) + \
@@ -81,7 +85,7 @@ class FakeGraph:
 
     def add(self, mid: str, subject: str, sender: str, body: str, folder: str = "inbox", html: bool = False,
             received: datetime | None = None) -> None:
-        received = received or datetime(2026, 12, 15, 10, 0)
+        received = received or RECENT.replace(tzinfo=None)
         self.msgs[mid] = {"folder": folder, "raw": {
             "id": mid, "internetMessageId": f"<{mid}@mail.example.com>", "subject": subject,
             "from": {"emailAddress": {"name": sender.split("@")[0], "address": sender}},

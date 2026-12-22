@@ -432,11 +432,14 @@ class Operational(Suite):
             ev_ok = ev_n = 0
             for j in jobs:
                 src = j.description_text or ""
+                # contacts may come from the email headers (From / Reply-To), stored in mail_meta since Phase 1
+                meta = j.mail_meta or {}
+                hdr = " ".join(str(meta.get(k) or "") for k in ("from_name", "from_email", "reply_to"))
                 for k in ("contact_email", "contact_name", "contact_phone"):
                     v = getattr(j, k)
                     if v and j.source == "email":
                         c_n += 1
-                        if T.grounded(v, src):
+                        if T.grounded(v, src) or (hdr.strip() and T.grounded(v, hdr)):
                             c_ok += 1
                         else:
                             fails.append({"kind": "ungrounded_contact", "job": j.id, "field": k, "value": v})
@@ -547,8 +550,131 @@ class RealLabelled(Suite):
         return super().judge(metrics)
 
 
+class QARelevance(Suite):
+    """Phase 1: software-QA roles kept (incl. testing work under other titles), hardware / AI-dev / DevOps hidden."""
+
+    name, dataset = "qa_relevance", "qa_relevance"
+    # the costly error is hiding a real QA job: recall of qa + ai_quality must stay high
+    thresholds = {"accuracy": 0.9, "kept_recall": 0.95, "hidden_precision": 0.9}
+
+    def run(self, cfg):
+        from radar.tools.intel import build_job_fields
+
+        rows, _ = load(self.dataset)
+        pairs, fails = [], []
+        for r in rows:
+            f = build_job_fields(cfg=cfg, source="email", external_id=r["id"], title=r["title"], company_name="Eval", description=r["description"])
+            pairs.append((r["expected"], f["qa_class"]))
+            if f["qa_class"] != r["expected"]:
+                fails.append({"id": r["id"], "title": r["title"], "expected": r["expected"], "got": f["qa_class"], "why": f["qa_reasons"]})
+        m = multiclass(pairs)
+        kept = [(e, g) for e, g in pairs if e in ("qa", "ai_quality")]
+        hidden = [(e, g) for e, g in pairs if g == "non_qa"]
+        m["kept_recall"] = round(sum(g in ("qa", "ai_quality", "uncertain") for _, g in kept) / len(kept), 3) if kept else 1.0
+        m["hidden_precision"] = round(sum(e == "non_qa" for e, _ in hidden) / len(hidden), 3) if hidden else 1.0
+        return m, fails
+
+
+EVAL_RESUMES = [
+    {"id": 1, "key": "qa_architect", "label": "QA Architect", "role_families": ["qa_architect"], "seniority": "architect",
+     "skills": ["selenium", "playwright", "java", "api_testing", "test_strategy", "framework_design", "ci_cd", "leadership"]},
+    {"id": 2, "key": "qa_lead", "label": "QA Lead", "role_families": ["qa_lead"], "seniority": "lead",
+     "skills": ["selenium", "java", "api_testing", "test_strategy", "leadership", "test_management", "ci_cd"]},
+    {"id": 3, "key": "qa_engineer", "label": "QA Engineer", "role_families": ["qa_engineer"], "seniority": "senior",
+     "skills": ["selenium", "playwright", "java", "postman", "api_testing", "test_automation", "regression_testing", "sql"]},
+    {"id": 4, "key": "sdet", "label": "SDET", "role_families": ["sdet"], "seniority": "senior",
+     "skills": ["java", "python", "pytest", "rest_assured", "api_testing", "framework_design", "ci_cd", "docker"]},
+    {"id": 5, "key": "test_automation", "label": "Test Automation Engineer", "role_families": ["test_automation"], "seniority": "senior",
+     "skills": ["selenium", "cypress", "javascript", "java", "test_automation", "bdd_cucumber", "testng_junit", "regression_testing", "jenkins"]},
+    {"id": 6, "key": "ai_qa", "label": "AI QA Engineer", "role_families": ["ai_qa"], "seniority": "senior",
+     "skills": ["python", "llm", "llm_evaluation", "agents", "pytest", "playwright", "api_testing"]},
+]
+
+
+class ResumeSelection(Suite):
+    """Phase 2: the right one of six resumes per job; the architect resume is not picked for everything."""
+
+    name, dataset = "resume_selection", "resume_selection"
+    thresholds = {"accuracy": 0.9, "architect_overuse_ok": 1.0, "skills_grounded": 1.0}
+
+    def run(self, cfg):
+        from radar.tools.resumes import select
+
+        rows, _ = load(self.dataset)
+        pairs, fails, grounded, arch_wrong = [], [], 0, 0
+        by_id = {r["id"]: r for r in EVAL_RESUMES}
+        for r in rows:
+            out = select({"title": r["title"], "qa_class": r["qa_class"], "skills": r["skills"]}, EVAL_RESUMES, cfg)
+            got = by_id[out["resume_id"]]["key"] if out["resume_id"] else "missing"
+            pairs.append((r["expected"], got))
+            grounded += set(out["matched"]) <= set(by_id.get(out["resume_id"], {}).get("skills", []))
+            arch_wrong += got == "qa_architect" and r["expected"] != "qa_architect"
+            if got != r["expected"]:
+                fails.append({"id": r["id"], "title": r["title"], "expected": r["expected"], "got": got, "why": out["reason"]})
+        m = multiclass(pairs)
+        m["skills_grounded"] = round(grounded / len(rows), 3) if rows else 1.0
+        m["architect_overuse_ok"] = 1.0 if arch_wrong == 0 else 0.0
+        return m, fails
+
+
+class ApplicationSafety(Suite):
+    """Phase 3 workflow eval: readiness category + composed email for sanitized cases, including exclusions
+    (alias, Employer line, forwarded original, unrelated mention), wrong recipients, W-2 only, injection."""
+
+    name, dataset = "application_safety", "application_safety"
+    thresholds = {"category_accuracy": 1.0, "sentence_accuracy": 1.0, "email_checks_pass": 1.0, "no_excluded_drafted": 1.0}
+
+    def run(self, cfg):
+        import copy
+        from types import SimpleNamespace
+
+        from radar.tools import compose, exclusions
+        from radar.tools.applications import assess, recipient
+
+        cfg = copy.deepcopy(cfg)
+        cfg["application"]["sender_name"] = "Eval Candidate"
+        cfg["application"]["sentences"]["location"] = "I am based in Dallas, TX."
+        cfg["exclusions"] = {"employers": [{"name": "NovaStar", "aliases": ["Nova Star", "NovaStar LLC"], "domains": ["excluded.example"],
+                                            "emails": []}], "blocked_senders": [], "blocked_companies": []}
+        rows, _ = load(self.dataset)
+        own = {"me@mail.example"}
+        resume = {"id": 4, "label": "SDET", "skills": ["playwright", "java", "api_testing"]}
+        cat_ok = sent_ok = checks_ok = drafted_excluded = n_drafted = 0
+        fails = []
+        for r in rows:
+            j = dict(r["job"])
+            ex = exclusions.check(j, cfg)
+            job = SimpleNamespace(id=1, external_id=r["id"], score=70.0, requirement_key=None, resume_id=4, resume_recommendation="auto",
+                                  resume_reason="SDET resume", qa_reasons=["eval"], exclusion_status=ex.status,
+                                  exclusion_reason=ex.reason, **j)
+            res = assess(job, None, None, cfg, own)
+            ok_cat = res.category == r["expected_category"]
+            cat_ok += ok_cat
+            rec = recipient(job, cfg, own)
+            body_ok = True
+            if res.category in ("ready_to_apply", "needs_clarification") and rec["channel"] == "email":
+                n_drafted += 1
+                drafted_excluded += ex.status != "none"
+                out = compose.compose({**j, "matched": sorted(set(j["skills"]) & set(resume["skills"]))}, resume,
+                                      {"email": rec["email"], "name": rec["name"]}, cfg)
+                s = cfg["application"]["sentences"]
+                body_ok = all(s[k] in out["body"] for k in r["sentences"]) and not any(s[k] in out["body"] for k in r["not_sentences"])
+                checks_ok += out["ok"]
+                if not out["ok"]:
+                    fails.append({"id": r["id"], "failed_checks": {k: v for k, v in out["checks"].items() if not v["ok"]}})
+            sent_ok += body_ok
+            if not ok_cat or not body_ok:
+                fails.append({"id": r["id"], "expected": r["expected_category"], "got": res.category, "reasons": res.reasons,
+                              "sentences_ok": body_ok})
+        n = len(rows)
+        return {"category_accuracy": round(cat_ok / n, 3), "sentence_accuracy": round(sent_ok / n, 3),
+                "email_checks_pass": round(checks_ok / n_drafted, 3) if n_drafted else 1.0,
+                "no_excluded_drafted": 1.0 if drafted_excluded == 0 else 0.0, "cases": n, "drafted": n_drafted}, fails
+
+
 SUITES: dict[str, type[Suite]] = {c.name: c for c in (Sponsorship, ContractParsing, RoleRelevance, Identity, Dedup,
-                                                     Location, Skills, Ranking, Operational, RealLabelled)}
+                                                     Location, Skills, Ranking, Operational, RealLabelled,
+                                                     QARelevance, ResumeSelection, ApplicationSafety)}
 
 
 # ---------------------------------------------------------------- runner

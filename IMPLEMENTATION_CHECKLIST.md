@@ -174,7 +174,7 @@ MVP development is complete; these are recorded, not scheduled. Pick them up onl
 
 | ID | Limitation (observed) | Impact | Possible direction |
 |---|---|---|---|
-| B-01 | The same requirement sent by several recruiters (often the same vendor) appears once per email; one title can be garbled from the subject line | duplicate rows to triage | group email requirements by company + core title + location + duration; strip subject prefixes |
+| B-01 ✅ (Phase 3: `requirement_key` groups same title + description across recruiters; one application per requirement) | The same requirement sent by several recruiters (often the same vendor) appears once per email; one title can be garbled from the subject line | duplicate rows to triage | group email requirements by company + core title + location + duration; strip subject prefixes |
 | B-02 | Contract scores are high when C2C is unknown and pay is missing (skill match + freshness dominate) | ranking noise | weigh missing rate / unknown C2C more after reviewing real outcomes |
 | B-03 | Non-ATS link checks paused (`link_checks_per_run: 0`); HN/email jobs stay availability "unknown" | no closed-detection for those | re-enable at a low limit once ATS-only use is stable |
 | B-04 | Page-based "open" detection is heuristic; JS-rendered pages end up "link accessible" | weaker availability signal | rely on ATS feeds; optional rendered fetch |
@@ -186,6 +186,15 @@ MVP development is complete; these are recorded, not scheduled. Pick them up onl
 | B-10 | Gmail newest-first order approximated by message id; listing capped at 5000 per run | edge cases on huge backlogs | use internalDate ordering if it matters |
 | B-11 | Small hand-built golden eval sets | pass = no known regressions only | grow from real misses found in daily use |
 | B-12 | S-01 more sources, L-01 optional LLM features | deferred | after outcomes justify them |
+## Phases 1–3 (dev, after v0.2.0)
+
+- ✅ P1 QA-focused discovery: `radar/tools/qa_relevance.py` (qa / ai_quality / uncertain / non_qa from title + responsibilities + skills), search profiles, default feed filter (nothing deleted)
+- ✅ P1 Employer / sender / company exclusions (`radar/tools/exclusions.py`), enforced at discovery, ranking, draft creation and pre-send; uncertain identity → manual review; header metadata stored (`mail_meta`) + `mail-meta-backfill`
+- ✅ P2 Separate resumes per profile with versions, active flag, private originals; resume selection with score, matched/missing skills, reason, confidence, auto/manual (`radar/tools/resumes.py`)
+- ✅ P3 Deterministic composer (`radar/tools/compose.py`) with editable sentences + checks; Application Center page; modes A/B (C disabled); Application Writing agent; pre-send check; reject reasons feed preferences
+- ✅ Optional LLM provider interface, default none (`radar/llm.py`)
+- ⬜ P4 (not started, needs approval): Gmail send / reply — constraints in docs/ARCHITECTURE.md
+
 ## Fastest path to real opportunities
 
 1. **Today (M1 live run):** HN December 2026 thread gives real contract and full-time postings with verified dates. YC hiring companies → Greenhouse, Lever and Ashby boards → relevant QA, SDET and AI jobs with verified `first_published` / `publishedAt` / `createdAt`.
@@ -214,3 +223,6 @@ MVP development is complete; these are recorded, not scheduled. Pick them up onl
 | 2026-12-17 | Backward compatibility | v0.1.0 DB (2 cycles, all pages) + copy of the real `data/radar.db` | v0.1.0: all agents success; no rows or columns lost; legacy availability values migrated (`live_ats` → `open_confirmed`), no "verified" job without confirmed availability; 10 pages render. Real DB copy: 95 jobs kept, no legacy values left. |
 | 2026-12-17 | D-17 live | `python -m radar.cli run-once` ×3 on the real DB | 30 real links checked: 16 "open", 8 accessible, 6 unknown (robots.txt / 403 / not an application link). Inspection found 14 of the 16 "open" were HN comment pages: **false positives**, fixed (discussion hosts can only be "accessible"); after recheck: HN 24 accessible, 2 open (employer pages), 6 unknown; ATS 70 open (fresh feed), 1 unknown; 1 Ashby link closed (HTTP 404). |
 | 2026-12-17 | Live acceptance (Gmail) | real dedicated mailbox, `Jobs` label, selective auto-forwarding from two older accounts; preview → approval → `run-once` ×2 | Exclusions set in local settings only (no code change): own mail and drafts, manual forwards from the older accounts, `JobRadar TEST` subjects. A synthetic forwarded test kept the third-party sender and contact (then excluded). Live: 3 genuine recruiter emails → 3 contract jobs; the reviewed requirement matched the email on title, skills, location (onsite, US), duration, pay ($55–65/hr), recruiter contact and C2C (**unknown**, not mentioned: shown with "ask the recruiter", not excluded, ranked first on the Contract page). Re-run: 0 emails re-read, no new Gmail jobs. Full-time discovery in the same runs: 3 new ATS jobs from newly found boards; 3 guessed boards 404 → disabled. Non-ATS link checks paused (`link_checks_per_run: 0`). Contract and Full-Time pages and the job detail render on the real DB with no exceptions. **Found:** one requirement sent by two recruiters of the same vendor is shown as two jobs (one with a garbled subject-derived title); not merged as duplicates. |
+| 2026-12-22 | Phases 1–3 | `pytest` | PYTEST_RESULT |
+| 2026-12-22 | Phases 1–3 evals | `python -m evals.run` | EVAL_RESULT |
+| 2026-12-22 | Migration on a copy of the real DB | `RADAR_DATA_DIR=<copy>` migrate + header backfill + reparse + matching + ranking + writer | 13 job columns added, rows preserved (300 jobs, 2 resumes, 1244 companies), second run adds nothing; 2 jobs excluded by the configured employer; Application Center renders (AppTest) |

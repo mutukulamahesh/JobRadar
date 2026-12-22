@@ -1,0 +1,249 @@
+"""Application Center: the daily view. Why each QA job is (or is not) ready, drafts to approve, progress.
+
+Nothing here sends email: an approved draft is ready for you to send yourself (copy the text, attach the
+resume), then press "Mark as sent". Mode C (automatic sending) is not available.
+"""
+
+import ui  # noqa: I001
+import re
+
+import pandas as pd
+import streamlit as st
+from sqlalchemy import select
+
+from radar.config import DATA_DIR, load_config, save_override
+from radar.models import Application, ApplicationEvent, Job, OutreachDraft, Resume, utcnow
+from radar.tools.applications import CATEGORIES, center_rows, presend_check
+
+ui.page("Application Center", "🎯")
+cfg = load_config()
+acfg = cfg.get("application") or {}
+
+
+def run_writer() -> dict:
+    from radar.agents import application_writing as aw
+    from radar.runtime import run_agent
+
+    res = run_agent(aw.NAME, aw.ALLOWED_TOOLS, lambda c: aw.run(c, {}), workflow_run_id=None, task="manual: Application Center")
+    return res.metrics
+
+
+def ensure_app(s, job_id: int) -> Application:
+    app = s.scalars(select(Application).where(Application.job_id == job_id)).first()
+    if app is None:
+        job = s.get(Job, job_id)
+        app = Application(job_id=job_id, status="shortlisted", profile=job.best_profile, mode=acfg.get("mode"),
+                          requirement_key=job.requirement_key)
+        s.add(app)
+        s.flush()
+        s.add(ApplicationEvent(application_id=app.id, from_status=None, to_status="shortlisted", note="Application Center"))
+    return app
+
+
+def set_status(app_id: int, to: str, note: str | None = None, **fields) -> None:
+    with ui.session_scope() as s:
+        a = s.get(Application, app_id)
+        s.add(ApplicationEvent(application_id=a.id, from_status=a.status, to_status=to, note=note))
+        a.status = to
+        for k, v in fields.items():
+            setattr(a, k, v)
+
+
+def add_to_list(key: str, value: str) -> None:
+    cur = list((cfg.get("exclusions") or {}).get(key) or [])
+    if value and value.lower() not in {x.lower() for x in cur}:
+        save_override({"exclusions": {key: cur + [value]}})
+    from radar.tools import exclusions
+
+    exclusions.apply_all(load_config())
+
+
+# ---------------------------------------------------------------- header: mode + automation controls
+mode = acfg.get("mode", "approval")
+paused = bool(acfg.get("paused"))
+h1, h2, h3 = st.columns([3, 1, 1])
+h1.markdown(f"**Mode:** {'B: approval (drafts wait for you)' if mode == 'approval' else 'A: manual (no automatic drafts)'}"
+            f" · automatic drafting **{'paused' if paused else 'on'}** · sending: **never automatic** (you send approved drafts yourself)"
+            f" · language model: **{(cfg.get('llm') or {}).get('provider', 'none')}** (deterministic templates)")
+if h2.button("Resume automation" if paused else "Pause automation"):
+    save_override({"application": {"paused": not paused}})
+    st.rerun()
+if h3.button("Generate drafts now", type="primary", disabled=mode != "approval" or paused):
+    m = run_writer()
+    st.success(f"{m.get('drafted', 0)} drafts created" + (f", {m['refused']} refused ({m.get('refused_reasons')})" if m.get("refused") else "")
+               + (f" · {m['skipped']}" if m.get("skipped") else ""))
+
+rows = center_rows(cfg)
+df = pd.DataFrame(rows)
+if df.empty:
+    st.info("No QA opportunities yet. They appear here after the next discovery cycle.")
+    st.stop()
+counts = df["category"].value_counts()
+mc = st.columns(len(CATEGORIES))
+for c, (k, label) in zip(mc, CATEGORIES.items()):
+    c.metric(label, int(counts.get(k, 0)))
+
+resumes = {r["id"]: r for r in ui.q("SELECT id, label, filename, profile, active, version, file_path, sha256 FROM resume").to_dict("records")}
+active_resumes = {i: r for i, r in resumes.items() if r["active"] != 0}
+if not active_resumes:
+    st.warning("No active resume: upload your resumes in Settings → Resumes.")
+
+tabs = st.tabs([f"{label} ({int(counts.get(k, 0))})" for k, label in CATEGORIES.items()])
+selected: int | None = None
+for tab, (cat, label) in zip(tabs, CATEGORIES.items()):
+    with tab:
+        part = df[df["category"] == cat].sort_values("score", ascending=False, na_position="last")
+        if part.empty:
+            st.caption("Nothing here.")
+            continue
+        view = part.assign(why=part["reasons"].map(lambda r: " · ".join(r)),
+                           resume_label=part["resume"].fillna("-"),
+                           recipient=part["recipient"].fillna(part["channel"].map({"portal": "(employer portal)"})))
+        ev = st.dataframe(
+            view[["score", "title", "company", "track", "resume_label", "resume_confidence", "recipient", "draft_status", "why"]],
+            hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row", key=f"cat_{cat}", height=330,
+            column_config={"score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.0f"),
+                           "resume_label": "Resume", "resume_confidence": "Confidence", "draft_status": "Draft",
+                           "why": st.column_config.TextColumn("Why", width="large")})
+        if ev and ev.selection and ev.selection.rows:
+            selected = int(view.iloc[ev.selection.rows[0]]["job_id"])
+
+if selected is None:
+    st.caption("Select a row to see why it is (not) ready and to act on it.")
+    st.stop()
+
+# ---------------------------------------------------------------- detail panel
+row = df[df["job_id"] == selected].iloc[0]
+st.divider()
+st.subheader(f"{row['title']} · {row['company']}")
+st.markdown(f"**{CATEGORIES[row['category']]}**")
+for r in row["reasons"]:
+    st.markdown(f"- {r}")
+
+with ui.session_scope() as s:
+    job = s.get(Job, selected)
+    app = s.scalars(select(Application).where(Application.job_id == selected)).first()
+    draft = s.scalars(select(OutreachDraft).where(OutreachDraft.application_id == app.id).order_by(OutreachDraft.id.desc())).first() if app else None
+    j = {k: getattr(job, k) for k in ("resume_reason", "resume_matched", "resume_missing", "resume_recommendation", "resume_confidence",
+                                       "resume_score", "contact_email", "track", "company_name", "title")}
+    a = {k: getattr(app, k) for k in ("id", "status", "resume_id", "reject_reason")} if app else None
+    d = {k: getattr(draft, k) for k in ("id", "status", "body", "subject", "recipient", "checks", "resume_id")} if draft else None
+    sender = (job.mail_meta or {}).get("from_email")
+
+c1, c2 = st.columns(2)
+with c1:
+    st.markdown("**Resume selection**")
+    st.markdown(f"{j['resume_recommendation'] or '-'} · confidence {j['resume_confidence'] or '-'} · score "
+                f"{j['resume_score'] if j['resume_score'] is not None else '-'}\n\n{j['resume_reason'] or ''}")
+    st.caption("Matched: " + (", ".join(j["resume_matched"] or []) or "-") + " · Missing: " + (", ".join(j["resume_missing"] or []) or "-"))
+    if active_resumes:
+        cur = (a or {}).get("resume_id") or row["resume_id"]
+        ids = list(active_resumes)
+        pick = st.selectbox("Change resume", ids, index=ids.index(cur) if cur in ids else 0,
+                            format_func=lambda i: f"{active_resumes[i]['label'] or active_resumes[i]['filename']} (v{active_resumes[i]['version'] or 1})")
+        if st.button("Use this resume"):
+            with ui.session_scope() as s:
+                ensure_app(s, selected).resume_id = int(pick)
+            if d and d["status"] == "pending_approval":
+                from radar.outreach import DraftRefused, start_outreach
+
+                try:
+                    start_outreach(a["id"], "email")
+                except DraftRefused as e:
+                    st.error(str(e))
+            st.rerun()
+with c2:
+    st.markdown("**Actions**")
+    b1, b2, b3 = st.columns(3)
+    if b1.button("Block company"):
+        add_to_list("blocked_companies", j["company_name"])
+        st.success(f"Blocked “{j['company_name']}”: it is now hidden and never drafted.")
+    if b2.button("Block sender", disabled=not (sender or j["contact_email"])):
+        add_to_list("blocked_senders", sender or j["contact_email"])
+        st.success(f"Blocked {sender or j['contact_email']}.")
+    if b3.button("Generate draft", disabled=row["channel"] != "email" or bool(d and d["status"] == "pending_approval")):
+        from radar.outreach import DraftRefused, start_outreach
+
+        with ui.session_scope() as s:
+            app_id = ensure_app(s, selected).id
+        try:
+            start_outreach(app_id, "email")
+            st.rerun()
+        except DraftRefused as e:
+            st.error(f"No draft: {e}")
+    with st.expander("Reject this opportunity (with a reason)"):
+        reason = st.selectbox("Reason", ["not a QA role", "pay too low", "location / onsite", "W-2 only / arrangement",
+                                         "duplicate requirement", "company", "seniority mismatch", "other"])
+        note = st.text_input("Note (optional)")
+        hide_similar = st.checkbox("Also hide similar titles in future", help="Adds this title (without seniority words) to "
+                                   "Settings → Roles & keywords → title_excludes. Reversible there.")
+        block_co = st.checkbox("Also block this company")
+        if st.button("Reject", type="primary"):
+            with ui.session_scope() as s:
+                ap = ensure_app(s, selected)
+                s.add(ApplicationEvent(application_id=ap.id, from_status=ap.status, to_status="rejected", note=f"{reason}: {note}"))
+                ap.status, ap.reject_reason = "rejected", f"{reason}" + (f": {note}" if note else "")
+                for dr in s.scalars(select(OutreachDraft).where(OutreachDraft.application_id == ap.id, OutreachDraft.status == "pending_approval")):
+                    dr.status, dr.decided_at = "rejected", utcnow()
+            if hide_similar:
+                from radar.tools.scoring import core_title
+
+                pat = r"\b" + r"\s+".join(re.escape(w) for w in core_title(j["title"]).split()) + r"\b"
+                if pat != r"\b\b":
+                    save_override({"title_excludes": list(cfg.get("title_excludes") or []) + [pat]})
+            if block_co:
+                add_to_list("blocked_companies", j["company_name"])
+            st.success("Rejected; your reason is recorded" + (" and the preference saved." if hide_similar or block_co else "."))
+    if a and a["status"] in ("applied", "recruiter_contacted", "recruiter_responded", "screening"):
+        r1, r2 = st.columns(2)
+        if r1.button("Recruiter responded"):
+            set_status(a["id"], "recruiter_responded", responded_at=utcnow())
+            st.rerun()
+        when = r2.date_input("Interview date", value=None)
+        if r2.button("Interview scheduled") and when:
+            set_status(a["id"], "interview", interview_at=pd.Timestamp(when).to_pydatetime())
+            st.rerun()
+
+st.markdown("**Draft**")
+if d is None:
+    st.caption("No draft yet." if row["channel"] == "email" else "Employer portal: apply on the website with the selected resume, "
+               "then mark it applied in Applications.")
+else:
+    st.markdown(f"To: `{d['recipient'] or '-'}` · Subject: **{d['subject'] or '-'}** · status `{d['status']}`")
+    fails = [f"{k}: {v['detail']}" for k, v in (d["checks"] or {}).items() if not v.get("ok")]
+    if fails:
+        st.warning("Checks to fix: " + "; ".join(fails))
+    else:
+        st.caption("All checks passed: " + ", ".join((d["checks"] or {}).keys()))
+    if d["status"] == "pending_approval":
+        from radar.outreach import resume_outreach
+
+        txt = st.text_area("Edit before approving", d["body"], height=240, key=f"draft_{d['id']}")
+        x1, x2, _ = st.columns([1, 1, 4])
+        if x1.button("Approve", type="primary"):
+            resume_outreach(a["id"], "email", "approve", txt)
+            st.rerun()
+        if x2.button("Reject draft"):
+            resume_outreach(a["id"], "email", "reject", None)
+            st.rerun()
+    else:
+        st.code(d["body"], language=None)
+    rid = d["resume_id"] or (a or {}).get("resume_id")
+    rf = resumes.get(rid)
+    if rf and rf.get("file_path") and (DATA_DIR / rf["file_path"]).exists():
+        st.download_button(f"Download resume to attach: {rf['filename']}", (DATA_DIR / rf["file_path"]).read_bytes(),
+                           rf["filename"], key=f"att_{selected}")
+    elif rid:
+        st.error("The selected resume's file is missing from data/resumes: re-upload it in Settings → Resumes.")
+    if d["status"] == "approved" and a and a["status"] not in ("applied", "recruiter_responded", "interview"):
+        if st.button("Mark as sent (I sent it myself)", type="primary"):
+            problems = presend_check(a["id"], load_config())
+            if problems:
+                st.error("Not recorded: " + "; ".join(problems))
+            else:
+                set_status(a["id"], "applied", note="sent manually from an approved draft", applied_at=utcnow())
+                st.success("Recorded as applied.")
+                st.rerun()
+
+with st.expander("Full job details"):
+    ui.job_detail(selected)

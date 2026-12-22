@@ -138,6 +138,46 @@ def cmd_email_preview(args) -> None:
     print("Nothing was saved. When it looks right, the email agent imports on its next cycle.")
 
 
+def cmd_mail_meta_backfill(args) -> None:
+    """Read-only: fetch only the headers (From, Reply-To, List-Id, Message-ID, Subject, thread id) of messages that
+    jobs were imported from before mail_meta existed, and remember the connected mailbox's own address."""
+    from sqlalchemy import select
+
+    from radar.db import session_scope
+    from radar.models import Job, SourceState, utcnow
+    from radar.tools import exclusions
+
+    ctx = _mail_ctx()
+    st = ctx.call("mail.status", "gmail")
+    if st["state"] != "ready":
+        print(f"gmail not ready: {st['detail']}")
+        return
+    own = ctx.call("mail.profile_email", "gmail")
+    with session_scope() as s:
+        row = s.get(SourceState, "gmail_profile") or SourceState(key="gmail_profile", cursor={})
+        row.cursor, row.last_run_at = {"email": own}, utcnow()
+        s.add(row)
+        refs = sorted({j.message_ref for j in s.scalars(select(Job).where(Job.message_ref.like("gmail:%")))
+                       if args.all or not j.mail_meta})
+    done = failed = 0
+    metas = {}
+    for ref in refs[: args.limit]:
+        try:
+            metas[ref] = ctx.call("mail.get_meta", "gmail", ref.split(":", 1)[1])
+            done += 1
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            print(f"  {ref}: {str(e)[:120]}")
+    with session_scope() as s:
+        n = 0
+        for j in s.scalars(select(Job).where(Job.message_ref.in_(list(metas)))):
+            j.mail_meta, j.needs_scoring = metas[j.message_ref], True
+            n += 1
+    res = exclusions.apply_all(ctx.cfg)
+    print(f"headers read for {done} messages ({failed} failed), {n} jobs updated; mailbox address recorded: {'yes' if own else 'no'}; "
+          f"exclusions: {res['excluded']} excluded, {res['review']} review")
+
+
 def cmd_graph(args) -> None:
     from radar.graph import build_cycle_graph
 
@@ -163,10 +203,13 @@ def main(argv=None) -> None:
     pv = sub.add_parser("email-preview")
     pv.add_argument("provider", choices=["gmail", "outlook"])
     pv.add_argument("--limit", type=int, default=50)
+    mb = sub.add_parser("mail-meta-backfill", help="read-only: capture email headers for already imported Gmail jobs")
+    mb.add_argument("--limit", type=int, default=500)
+    mb.add_argument("--all", action="store_true", help="also refresh jobs that already have headers")
     args = p.parse_args(argv)
     {"run-once": cmd_run_once, "status": cmd_status, "import-text": cmd_import, "graph": cmd_graph,
      "email-auth": cmd_email_auth, "email-status": cmd_email_status, "email-forget": cmd_email_forget,
-     "email-labels": cmd_email_labels, "email-preview": cmd_email_preview}[args.cmd](args)
+     "email-labels": cmd_email_labels, "email-preview": cmd_email_preview, "mail-meta-backfill": cmd_mail_meta_backfill}[args.cmd](args)
 
 
 if __name__ == "__main__":

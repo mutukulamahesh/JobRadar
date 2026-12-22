@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from radar.runtime import tool
+from radar.tools.qa_relevance import classify as qa_classify
 from radar.tools.text import (
     classify_sponsorship, classify_title, classify_text_roles, extract_skills, parse_location, parse_requirement,
 )
@@ -26,6 +27,11 @@ def build_job_fields(*, cfg: dict, source: str, external_id: str, title: str, co
     if workplace_hint and workplace_hint.lower() in ("remote", "hybrid", "onsite", "on-site"):
         workplace = workplace_hint.lower().replace("on-site", "onsite")
     spons = classify_sponsorship(description, hn_visa_tag=hn_visa_tag)
+    skills = extract_skills(f"{title}\n{description}", cfg)
+    qa = qa_classify(title, description, skills, role.family, cfg)
+    family, relevance = role.family, role.relevance
+    if family is None and qa.family:  # testing responsibilities under another title (Phase 1)
+        family, relevance = qa.family, 0.7 if qa.qa_class in ("qa", "ai_quality") else 0.5
     return {
         "source": source,
         "external_id": external_id,
@@ -33,8 +39,10 @@ def build_job_fields(*, cfg: dict, source: str, external_id: str, title: str, co
         "company_id": company_id,
         "company_name": company_name[:300],
         "title": title[:400],
-        "role_family": role.family,
-        "role_relevance": role.relevance,
+        "role_family": family,
+        "role_relevance": relevance,
+        "qa_class": qa.qa_class,
+        "qa_reasons": qa.reasons,
         "track": req.track,
         "arrangement": req.arrangement,
         "c2c_status": req.c2c_status,
@@ -53,7 +61,7 @@ def build_job_fields(*, cfg: dict, source: str, external_id: str, title: str, co
         "duration": req.duration,
         "duration_months": req.duration_months,
         "description_text": description,
-        "skills": extract_skills(f"{title}\n{description}", cfg),
+        "skills": skills,
         "apply_url": apply_url,
         "source_url": source_url or apply_url,
         "contact_name": req.contact_name,
@@ -77,8 +85,8 @@ def build_job_fields_tool(ctx, **kwargs) -> dict:
 # Bump when parsing/classification logic changes. Together with a hash of the classification config
 # (roles, excludes, skills, local cities) it decides when stored jobs must be re-derived, because an
 # unchanged posting is never re-fetched and would otherwise keep the old, worse parse forever.
-PARSER_VERSION = 6  # 4: gazetteer location (D-01); 5: c2c_status (R-03); 6: clause-level C2C + evidence (D-19)
-DERIVED = ("title", "role_family", "role_relevance", "track", "arrangement", "c2c_status", "c2c_evidence", "c2c_condition", "location", "workplace", "is_us", "is_dfw",
+PARSER_VERSION = 8  # 4: gazetteer location (D-01); 5: c2c_status (R-03); 6: clause-level C2C + evidence (D-19); 7: QA relevance; 8: C2C form-field labels
+DERIVED = ("title", "role_family", "role_relevance", "qa_class", "qa_reasons", "track", "arrangement", "c2c_status", "c2c_evidence", "c2c_condition", "location", "workplace", "is_us", "is_dfw",
            "salary_min", "salary_max", "rate_min", "rate_max", "comp_text", "duration", "duration_months", "skills",
            "contact_name", "contact_email", "contact_phone", "sponsorship_status", "sponsorship_flags", "sponsorship_evidence")
 
@@ -86,7 +94,7 @@ DERIVED = ("title", "role_family", "role_relevance", "track", "arrangement", "c2
 def parser_key(cfg: dict) -> str:
     from radar.config import config_hash
 
-    return f"{PARSER_VERSION}:{config_hash(cfg, 'roles', 'role_match_order', 'title_excludes', 'seniority', 'skills', 'search')}"
+    return f"{PARSER_VERSION}:{config_hash(cfg, 'roles', 'role_match_order', 'title_excludes', 'seniority', 'skills', 'search', 'qa_relevance')}"
 
 
 def rederive_fields(job, cfg: dict) -> dict:

@@ -56,16 +56,44 @@ skills:
   microservices: ['\bmicroservices?\b']
   observability: ['\bobservability\b', '\bdatadog\b', '\bgrafana\b', '\bprometheus\b', '\bopentelemetry\b']
   test_management: ['\bjira\b', '\bxray\b', '\btestrail\b', '\bzephyr\b', '\bqtest\b']
+  tosca: ['\btosca\b', '\btricentis\b']
+  test_automation: ['\btest automation\b', '\bautomated (tests?|testing)\b', '\bautomation (testing|tests?)\b', '\bkatalon\b', '\buft\b', '\bqtp\b']
+  regression_testing: ['\bregression (test|testing|suites?)\b']
   leadership: ['\bmentor', '\blead(ing)? (a )?team', '\bstakeholder', '\bcross[- ]functional']
 
 # Default resume profiles until you upload resumes (data/resumes/).
 # Edit these to reflect your real experience; matching never invents skills beyond what is listed.
+# role_families: QA role kinds a resume of this profile suits (resume selection); seniority: the level it presents.
 profiles:
   qa_architect:
     label: QA Architect
+    role_families: [qa_architect, qa_lead]
+    seniority: architect
     skills: [selenium, playwright, cypress, appium, java, python, typescript, rest_assured, postman, api_testing, pytest, testng_junit, bdd_cucumber, performance_testing, test_strategy, framework_design, ci_cd, jenkins, github_actions, azure_devops, docker, aws, sql, git, test_management, leadership, microservices]
+  qa_lead:
+    label: QA Lead
+    role_families: [qa_lead]
+    seniority: lead
+    skills: [selenium, playwright, cypress, java, python, rest_assured, postman, api_testing, testng_junit, bdd_cucumber, test_strategy, framework_design, test_automation, regression_testing, ci_cd, jenkins, azure_devops, sql, git, test_management, leadership]
+  qa_engineer:
+    label: QA Engineer
+    role_families: [qa_engineer]
+    seniority: senior
+    skills: [selenium, playwright, java, python, postman, api_testing, testng_junit, bdd_cucumber, test_automation, regression_testing, sql, git, test_management, jenkins]
+  sdet:
+    label: SDET
+    role_families: [sdet]
+    seniority: senior
+    skills: [java, python, typescript, selenium, playwright, cypress, rest_assured, api_testing, pytest, testng_junit, framework_design, test_automation, ci_cd, github_actions, docker, git, sql, microservices]
+  test_automation:
+    label: Test Automation Engineer
+    role_families: [test_automation]
+    seniority: senior
+    skills: [selenium, playwright, cypress, appium, java, python, javascript, rest_assured, postman, api_testing, testng_junit, bdd_cucumber, framework_design, test_automation, regression_testing, ci_cd, jenkins, git]
   ai_qa:
     label: AI QA & Evaluation Engineer
+    role_families: [ai_qa]
+    seniority: senior
     skills: [python, llm, rag, agents, llm_evaluation, prompt_engineering, api_testing, pytest, playwright, test_strategy, framework_design, ci_cd, langchain, sql, git, docker]
   ai_engineer:
     label: AI Engineer

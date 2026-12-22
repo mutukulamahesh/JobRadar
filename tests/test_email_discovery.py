@@ -242,8 +242,8 @@ def test_gmail_sync_end_to_end(gmail_ready):
         assert jobs["Senior SDET"].message_ref.startswith("gmail:") and jobs["Senior SDET"].arrangement == "c2c"
         assert jobs["Performance Test Engineer"].arrangement != "c2c"  # "W2 only"
         assert jobs["Lead SDET"].contact_name == "Priya Sharma"
-        # provider time (internalDate 2026-12-15), not the sender's Date header (2035)
-        assert jobs["Lead SDET"].posted_at.year == 2026 and jobs["Lead SDET"].posted_at_source == "email_received"
+        # provider time (internalDate, yesterday), not the sender's Date header (2035)
+        assert jobs["Lead SDET"].posted_at.year < 2035 and jobs["Lead SDET"].posted_at_source == "email_received"
         # the irrelevant email left no trace; tokens and content never reach telemetry or the cursor
         assert not s.query(Job).filter(Job.description_text.like("%SECRET-ORDER%")).count()
         cursor = s.get(SourceState, "gmail").cursor
@@ -485,7 +485,9 @@ def test_d13_outlook_multiple_folders_backlog(outlook_ready):
 
     outlook_ready(outlook={"folders": ["inbox", "Recruiters"], "max_messages_per_run": 50})
     fg = FakeGraph()
-    t0 = datetime(2026, 12, 15, 8, 0)
+    from tests.mailsim import RECENT
+
+    t0 = RECENT.replace(tzinfo=None) - timedelta(hours=3)
     for n in range(120):
         folder = "inbox" if n % 2 else "FOLDER-R"
         fg.add(f"m{n:03}", f"Requirement {n}", "rec@vendor.example.com", _blast(n), folder=folder,

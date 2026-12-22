@@ -2,7 +2,8 @@
 
 discovery_cycle:  supervisor_plan --Send(parallel)--> {sponsor, startup, contract discovery}
                   --> career_monitoring (deferred join) --> data_verification
-                  --(conditional)--> resume_matching --> opportunity_ranking --> notification --> finalize
+                  --(conditional)--> resume_matching --> opportunity_ranking --> application_writing
+                  --> notification --> finalize
 
 Workflow *state* is small (ids, counts, results). Knowledge lives in radar.db; checkpoints in checkpoints.db.
 """
@@ -119,14 +120,15 @@ def build_cycle_graph():
         g.add_node(name, agent_node(name))
         g.add_edge(name, "career_monitoring")
     g.add_node("career_monitoring", agent_node("career_monitoring"), defer=True)  # join: waits for all branches
-    for name in ("data_verification", "resume_matching", "opportunity_ranking", "notification"):
+    for name in ("data_verification", "resume_matching", "opportunity_ranking", "application_writing", "notification"):
         g.add_node(name, agent_node(name))
     g.add_node("supervisor_finalize", supervisor_finalize)
     g.add_edge(START, "supervisor_plan")
     g.add_edge("career_monitoring", "data_verification")
     g.add_conditional_edges("data_verification", route_after_verification, ["resume_matching", "notification", "supervisor_finalize"])
     g.add_edge("resume_matching", "opportunity_ranking")
-    g.add_edge("opportunity_ranking", "notification")
+    g.add_edge("opportunity_ranking", "application_writing")
+    g.add_edge("application_writing", "notification")
     g.add_edge("notification", "supervisor_finalize")
     g.add_edge("supervisor_finalize", END)
     return g

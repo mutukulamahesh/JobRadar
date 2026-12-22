@@ -7,6 +7,7 @@ from radar.models import Application, ApplicationEvent, OutreachDraft, utcnow
 from radar.outreach import resume_outreach, start_outreach
 
 ui.page("Applications & follow-ups", "📋")
+st.caption("The **Application Center** is the daily view (readiness, drafts, resume choice). This page is the full tracker.")
 
 apps = ui.q("""
   SELECT a.id, a.status, j.title, j.company_name AS company, j.track, a.profile AS resume, j.apply_url,
@@ -63,8 +64,13 @@ if c3.button("Generate draft"):
     if exists:
         st.info("A draft for this application/channel is already awaiting approval below.")
     else:
-        out = start_outreach(int(pick), channel)
-        st.success("Draft created; workflow paused awaiting your approval.")
+        from radar.outreach import DraftRefused
+
+        try:
+            out = start_outreach(int(pick), channel)
+            st.success("Draft created; workflow paused awaiting your approval.")
+        except DraftRefused as e:
+            st.error(f"No draft: {e}")
 
 drafts = ui.q("""SELECT d.id, d.application_id, d.channel, d.status, d.body, j.company_name, j.title
                  FROM outreach_draft d JOIN application a ON a.id = d.application_id JOIN job j ON j.id = a.job_id

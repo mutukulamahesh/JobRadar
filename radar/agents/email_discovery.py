@@ -61,6 +61,7 @@ def handle_message(ctx: AgentContext, m: dict, counts: dict) -> None:
                                   source_url=m.get("web_url"), posted_at=p.get("posted_at"),
                                   posted_at_source="email_received", sender=p.get("sender"))
         fields["message_ref"] = m["ref"]
+        fields["mail_meta"] = m.get("meta") or {}
         r = ctx.call("kb.upsert_job", fields)
         counts["new"] += r["change"] == "new"
         if r["change"] != "unchanged":

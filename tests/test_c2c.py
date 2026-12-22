@@ -129,3 +129,13 @@ def test_d19_negated_1099_not_treated_as_1099_and_1099_only_still_blocked():
     assert parse_requirement("No C2C/1099, W2 only. Contract").arrangement == "w2_contract"
     r = score_job(_job("1099", "unknown"), None, load_config(), {"total": 0.9})
     assert r["blocker"] and "1099" in r["blocker"]
+
+@pytest.mark.parametrize("text,status", [
+    ("Healthcare Claims Automation Tester- W2 contract role. Please share: Hourly rate on C2C/W2:", "unknown"),
+    ("Submission details: Tax terms (W2/C2C):", "unknown"),
+    ("Tax terms (W2/C2C): \nRate: $60/hr on C2C", "confirmed"),
+    ("C2C: Yes", "confirmed"),
+])
+def test_c2c_form_field_label_is_not_evidence(text, status):
+    from radar.tools.text import analyze_c2c
+    assert analyze_c2c(text).status == status

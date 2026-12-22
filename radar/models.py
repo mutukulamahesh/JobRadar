@@ -260,6 +260,23 @@ class Job(Base):
     c2c_evidence: Mapped[list] = mapped_column(JSON, default=list)  # exact text the C2C status is based on (D-19)
     c2c_condition: Mapped[str | None] = mapped_column(String(200))  # e.g. "approved vendors only"
     message_ref: Mapped[str | None] = mapped_column(String(300))  # original email reference (provider:id)
+    # Phase 1: QA-focused discovery. qa_class: qa | ai_quality | uncertain | non_qa (feeds hide non_qa by default)
+    qa_class: Mapped[str | None] = mapped_column(String(20), index=True)
+    qa_reasons: Mapped[list] = mapped_column(JSON, default=list)
+    # Employer/recruiter exclusions (config `exclusions`): none | excluded | review, with the matched evidence
+    exclusion_status: Mapped[str | None] = mapped_column(String(20), index=True)
+    exclusion_reason: Mapped[str | None] = mapped_column(String(300))
+    # email headers needed to pick a safe recipient (read-only): from/reply-to/list-id/message-id/thread-id/subject
+    mail_meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    requirement_key: Mapped[str | None] = mapped_column(String(64), index=True)  # same requirement across vendors
+    # Phase 2: resume selection (one of your active resumes, or none -> manual)
+    resume_id: Mapped[int | None] = mapped_column(Integer)
+    resume_score: Mapped[float | None] = mapped_column(Float)
+    resume_confidence: Mapped[str | None] = mapped_column(String(10))  # high | medium | low
+    resume_reason: Mapped[str | None] = mapped_column(Text)
+    resume_matched: Mapped[list] = mapped_column(JSON, default=list)
+    resume_missing: Mapped[list] = mapped_column(JSON, default=list)
+    resume_recommendation: Mapped[str | None] = mapped_column(String(20))  # auto | manual | missing
 
 
 class JobMatch(Base):
@@ -300,6 +317,15 @@ class Resume(Base):
     sha256: Mapped[str] = mapped_column(String(64), unique=True)
     skills: Mapped[list] = mapped_column(JSON, default=list)
     uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Phase 2: several resumes, each for some QA role families; files stay in data/resumes (git-ignored)
+    label: Mapped[str | None] = mapped_column(String(100))
+    role_families: Mapped[list] = mapped_column(JSON, default=list)  # qa_architect | qa_lead | qa_engineer | sdet | test_automation | ai_qa
+    seniority: Mapped[str | None] = mapped_column(String(20))  # architect | lead | senior | mid | junior
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    file_path: Mapped[str | None] = mapped_column(String(500))  # relative to the data directory
+    replaced_by: Mapped[int | None] = mapped_column(Integer)
+    skills_key: Mapped[str | None] = mapped_column(String(32))  # skill taxonomy the skills were extracted with
 
 
 # ---------------------------------------------------------------- applications & outreach
@@ -314,6 +340,20 @@ class Application(Base):
     notes: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    # Phase 3: Application Center
+    mode: Mapped[str | None] = mapped_column(String(20))  # manual | approval (auto is not enabled)
+    requirement_key: Mapped[str | None] = mapped_column(String(64), index=True)  # one application per requirement
+    resume_id: Mapped[int | None] = mapped_column(Integer)
+    recipient_email: Mapped[str | None] = mapped_column(String(200))
+    recipient_name: Mapped[str | None] = mapped_column(String(200))
+    recipient_source: Mapped[str | None] = mapped_column(String(30))  # reply_to | from_header | body
+    subject: Mapped[str | None] = mapped_column(String(400))
+    attachment_sha256: Mapped[str | None] = mapped_column(String(64))
+    validation: Mapped[dict] = mapped_column(JSON, default=dict)
+    reject_reason: Mapped[str | None] = mapped_column(String(300))
+    response_note: Mapped[str | None] = mapped_column(Text)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime)
+    interview_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class ApplicationEvent(Base):
@@ -337,6 +377,10 @@ class OutreachDraft(Base):
     method: Mapped[str] = mapped_column(String(40), default="template_v1")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+    subject: Mapped[str | None] = mapped_column(String(400))
+    recipient: Mapped[str | None] = mapped_column(String(200))
+    resume_id: Mapped[int | None] = mapped_column(Integer)
+    checks: Mapped[dict] = mapped_column(JSON, default=dict)  # composer quality/safety checks
 
 
 class NotificationLog(Base):

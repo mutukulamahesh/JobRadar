@@ -4,6 +4,7 @@ import ui  # noqa: I001
 import streamlit as st
 
 ui.page("Opportunity Radar")
+st.page_link("pages/0_Application_Center.py", label="Application Center: your daily view (ready to apply, drafts, follow-ups)", icon="🎯")
 
 m = ui.q("""
 SELECT

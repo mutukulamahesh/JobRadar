@@ -230,7 +230,8 @@ def test_unchanged_job_is_rescored_after_interval(stubs):
 
 
 def test_outreach_requires_human_approval(stubs):
-    from radar.outreach import resume_outreach, start_outreach
+    from radar.models import Resume
+    from radar.outreach import DraftRefused, resume_outreach, start_outreach
 
     run_cycle(trigger="manual")
     with session_scope() as s:
@@ -238,14 +239,28 @@ def test_outreach_requires_human_approval(stubs):
         app = Application(job_id=job.id, status="shortlisted")
         s.add(app)
         s.flush()
-        app_id = app.id
+        app_id, job_id = app.id, job.id
+    # an employer-portal job without a resume never gets an email draft
+    with pytest.raises(DraftRefused):
+        start_outreach(app_id, "email")
+    with session_scope() as s:
+        r = Resume(profile="sdet", filename="sdet.pdf", sha256="x" * 64, skills=["playwright", "python", "api_testing"],
+                   label="SDET", role_families=["sdet"], seniority="senior")
+        s.add(r)
+        s.flush()
+        job = s.get(Job, job_id)
+        job.source, job.skills = "email", ["playwright", "python", "api_testing", "kubernetes"]
+        job.mail_meta = {"from_email": "priya@agency.example.com", "from_name": "Priya Sharma", "subject": "Senior SDET - Remote"}
+        s.get(Application, app_id).resume_id = r.id
     out = start_outreach(app_id, "email")
     assert out["interrupt"], "graph must pause for approval"
     with session_scope() as s:
         d = s.query(OutreachDraft).filter_by(application_id=app_id).one()
-        assert d.status == "pending_approval"
+        assert d.status == "pending_approval" and d.method == "compose_v1"
         assert s.get(Application, app_id).status == "shortlisted"  # nothing happens before approval
-        assert "Senior SDET" in d.body
+        assert "Senior SDET" in d.body and d.body.startswith("Hi Priya,")
+        assert d.recipient == "priya@agency.example.com" and d.subject == "Re: Senior SDET - Remote"
+        assert "Kubernetes" not in d.body  # only skills in the resume
     resume_outreach(app_id, "email", "approve")
     with session_scope() as s:
         assert s.query(OutreachDraft).filter_by(application_id=app_id).one().status == "approved"
