@@ -9,8 +9,8 @@ Categories (in the order they are decided):
   needs_manual_review    uncertain QA fit or exclusion, same requirement from another vendor, unsafe recipient,
                          resume choice to confirm
   resume_missing         no active resume fits
-  needs_clarification    C2C not stated (contract) or sponsorship not stated (full-time)
-  drafts_awaiting_approval
+  drafts_awaiting_approval   a draft waits for you (also when it asks about C2C or states the H-1B need)
+  needs_clarification    C2C not stated (contract) or sponsorship not stated (full-time), no draft yet
   ready_to_apply
 """
 
@@ -264,10 +264,10 @@ def assess(job, app, draft, cfg: dict, own: set[str], group: list | None = None)
         ok.append(f"to {rec['email']} ({rec['reason']})")
     if draft is not None and draft.status == "approved":
         return Readiness("ready_to_apply", ["draft approved: send it yourself"] + ([clar] if clar else []) + ok, rec["channel"], asks)
+    if draft is not None and draft.status == "pending_approval":  # your approval is the next step, also for a question
+        return Readiness("drafts_awaiting_approval", ([clar] if clar else []) + ok, rec["channel"], asks)
     if clar:
         return Readiness("needs_clarification", [clar] + ok, rec["channel"], asks)
-    if draft is not None and draft.status == "pending_approval":
-        return Readiness("drafts_awaiting_approval", ok, rec["channel"], asks)
     if rec["channel"] == "portal":
         return Readiness("ready_to_apply", ok, "portal", asks)
     return Readiness("ready_to_apply", ["no draft yet (generated on the next run, or click Generate draft)"] + ok, "email", asks)
