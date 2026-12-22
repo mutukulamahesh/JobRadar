@@ -427,6 +427,10 @@ def authorize_gmail(open_browser=None, timeout_s: int = 300, scopes: tuple[str, 
     allowed = set(scopes) | ({"https://www.googleapis.com/auth/userinfo.email"} if "email" in scopes else set())
     if granted - allowed:
         raise MailAuthError(f"unexpected extra scopes granted: {sorted(granted - allowed)}; refusing to store")
+    missing = sorted(s for s in scopes if s.startswith("https://www.googleapis.com/auth/gmail") and s not in granted)
+    if missing:  # Google lets you untick a permission on the consent screen
+        raise MailAuthError(f"Google did not grant {missing}: add it under Data access and tick every requested "
+                            "permission on the consent screen, then authorize again; nothing was stored")
     rec = {"refresh_token": tok.get("refresh_token"), "access_token": tok["access_token"],
            "expires_at": time.time() + int(tok.get("expires_in", 3600)), "scope": tok.get("scope"),
            "authorized_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}

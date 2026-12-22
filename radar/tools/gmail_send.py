@@ -114,6 +114,8 @@ def status(cfg: dict) -> dict:
         auth = "not authorized (python -m radar.cli email-send-auth)"
     elif tok.get("revoked"):
         auth = tok["revoked"]
+    elif SEND_SCOPES[0] not in (tok.get("scope") or "").split():
+        auth = f"authorized as {tok.get('email') or '?'} WITHOUT gmail.send (run email-send-auth again)"
     else:
         auth = f"authorized as {tok.get('email') or '?'}"
     mode = ("off" if not s["enabled"] else "dry run" if s["dry_run"] else "live (each send needs your click)")
@@ -131,6 +133,9 @@ def verify_identity(ctx, cfg: dict) -> tuple[str | None, list[str]]:
         return None, ["sending is not authorized: python -m radar.cli email-send-auth"]
     if tok.get("revoked"):
         return None, [tok["revoked"]]
+    if SEND_SCOPES[0] not in (tok.get("scope") or "").split():
+        return None, ["the send authorization does not include gmail.send: run email-send-auth again and tick "
+                      "\"Send email on your behalf\""]
     problems = []
     recorded = (tok.get("email") or "").lower()
     try:

@@ -401,3 +401,18 @@ def test_center_shows_uncertain_attempt_and_resolves_it(respx_mock, live):
     with session_scope() as s:
         a = s.get(SendAttempt, out["attempt_id"])
         assert a.status == "void" and a.resolved_note == "confirmed not sent"
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+def test_token_without_send_scope_is_caught_by_dry_run(respx_mock, live):
+    """Google lets you untick 'Send email': the dry run must report it, not pass."""
+    tok = mail.load_token(gmail_send.PROVIDER)
+    mail.save_token(gmail_send.PROVIDER, {**tok, "scope": "openid https://www.googleapis.com/auth/userinfo.email"})
+    app_id = make_app()
+    route = mock_google(respx_mock)
+    out = gmail_send.send_application(app_id, live, dry_run=True)
+    assert out["would_send"] is False and any("gmail.send" in p for p in out["problems"])
+    assert "WITHOUT gmail.send" in gmail_send.status(live)["authorization"]
+    with pytest.raises(gmail_send.SendRefused, match="gmail.send"):
+        gmail_send.send_application(app_id, live, dry_run=False, confirmed_by_user=True)
+    assert route.call_count == 0
