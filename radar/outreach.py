@@ -64,7 +64,7 @@ def draft_inputs(application_id: int, cfg: dict) -> dict:
         return {"job": {"id": job.id, "title": job.title, "track": job.track, "arrangement": job.arrangement,
                         "c2c_status": job.c2c_status, "sponsorship_status": job.sponsorship_status, "workplace": job.workplace,
                         "is_dfw": job.is_dfw, "mail_meta": dict(job.mail_meta or {}), "matched": matched,
-                        "confirmed_title": app.confirmed_title},
+                        "confirmed_title": app.confirmed_title, "text": job.description_text or ""},
                 "resume": {"id": r.id, "label": r.label or r.filename, "skills": list(r.skills or [])},
                 "recipient": rec}
 

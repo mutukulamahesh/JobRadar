@@ -176,12 +176,31 @@ DEFAULT_SENTENCES = {
     "c2c": "I am interested in pursuing this opportunity on a C2C basis through my current employer.",
     "c2c_unknown": "Could you please confirm if C2C is an option for this position?",
     "h1b": "I am currently on H-1B and would require an H-1B transfer for a full-time opportunity.",
+    "payroll_question": "Is this role directly with the end client, or on your company's payroll?",
     "location": "",
     "closing": ["Please find my resume attached. Let me know if we can connect to discuss the role.",
                 "I've attached my resume. Let me know if we can connect to discuss the role."],
     "clarification_closing": ["Once you confirm, I can send my resume.", "If it is, I'm happy to share my resume."],
     "signature": "Thanks,",
 }
+# a full-time role offered by a staffing firm (the recruiter writes about "our client") ...
+P_STAFFING = re.compile(r"\b(?:our|the|end|direct|your) client\b|\bclient\s*(?:name)?\s*:|\bimplementation partner\b|"
+                        r"\bprime vendor\b|\bstaffing\b|\b(?:urgent |immediate )?requirement\b|\bsubmi(?:t|ssion)\b|"
+                        r"\bfound your (?:profile|resume)\b|\bon behalf of\b|\bconsultants?\b", re.I)
+# ... and the posting already says who the employer is
+P_EMPLOYER_STATED = re.compile(
+    r"\bdirect[- ]hire\b|\bdirectly with (?:the |our )?(?:end )?client\b|\b(?:client'?s?|our|on our|their) (?:payroll|w-?2)\b|"
+    r"\b(?:fte|permanent employee) (?:with|of|at|on) (?:the |our |end )*client\b|"  # "full-time role with our client": ambiguous, ask
+    r"\bemployee of (?:the|our) client\b|\bfull[- ]?time with us\b|\bw-?2 (?:with|on) (?:us|our)\b|\bcontract[- ]to[- ]hire\b|\bc2h\b",
+    re.I)
+
+
+def asks_payroll(job: dict) -> bool:
+    """Full-time role through a staffing firm, the employer/payroll not stated: ask about it."""
+    text = job.get("text") or ""
+    return job.get("track") == "fulltime" and bool(P_STAFFING.search(text)) and not P_EMPLOYER_STATED.search(text)
+
+
 P_ATTACHED = re.compile(r"\battach(?:ed|ing)?\b", re.I)
 P_C2C_CLAIM = re.compile(r"\b(?:on a|through|via)\b[^.]{0,40}\bc2c\b|\bc2c basis\b", re.I)
 
@@ -265,6 +284,8 @@ def compose(job: dict, resume: dict | None, recipient: dict, cfg: dict) -> dict:
             eligibility, asks, attach = sent.get("c2c_unknown") or "", "c2c", False
     else:
         eligibility = sent.get("h1b") or ""
+        if asks_payroll(job) and (sent.get("payroll_question") or "").strip():
+            eligibility = f"{eligibility} {sent['payroll_question'].strip()}".strip()
     opening = _fill(pick(variants(sent, "opening"), seed + "o", avoid=eligibility), title=title or "this")
     if not title:
         opening = re.sub(r"\bthe this position\b", "this position", opening)

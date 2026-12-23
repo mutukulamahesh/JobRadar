@@ -288,3 +288,45 @@ def test_hn_free_text_role_needs_testing_work(cfg):
                           description="Senior QA Engineer: own our Playwright test automation framework and regression suite.",
                           free_text_roles=True)
     assert qa["qa_class"] == "qa"
+
+
+# ---------------------------------------------------------------- full-time via a staffing firm: who is the employer?
+
+
+@pytest.mark.parametrize("text,asks", [
+    ("Full-time role with our client in Dallas. Skills: Playwright.", True),
+    ("Client: a large bank. Full Time position. Selenium, Java.", True),
+    ("Full-time role with our client. This is a direct hire with the client.", False),
+    ("Full-time with our client, on our W2 payroll... we are a staffing company. Full-time with us.", False),
+    ("Contract to hire with our client.", False),
+    ("Join our QA team building payments software.", False),   # no staffing language: maybe the employer itself
+    ("Urgent Requirement || Automation Tester. I found your profile on Job Portal. Duration: Fulltime Permanent", True),
+])
+def test_payroll_question_for_fulltime_staffing(text, asks):
+    from radar.tools.compose import asks_payroll, compose
+
+    job = {"id": 9, "title": "QA Lead", "track": "fulltime", "arrangement": "fulltime", "text": text, "matched": [],
+           "mail_meta": {"subject": "QA Lead"}}
+    assert asks_payroll(job) is asks
+    body = compose(job, {"id": 1, "label": "QA", "skills": []}, {"email": "r@agencyco.example", "name": "Ravi"},
+                   {"application": {"sender_name": "Test Candidate"}})["body"]
+    assert ("payroll" in body) is asks
+    assert ("payroll" in compose({**job, "track": "contract", "c2c_status": "confirmed"}, None,
+                                 {"email": "r@agencyco.example", "name": "Ravi"}, {"application": {}})["body"]) is False
+
+
+def test_relay_recipient_offers_the_signature_address_for_confirmation():
+    from types import SimpleNamespace
+
+    from radar.tools.applications import recipient
+
+    job = SimpleNamespace(source="email", contact_email="abc-def@user.dice.com", contact_name=None, apply_url=None,
+                          description_text="Rate: $70/hr on C2C. Thanks, Ravi. E-Mail: ravi@codeco.example. "
+                                           "Reply to abc-def@user.dice.com or noreply@codeco.example",
+                          mail_meta={"from_email": "abc-def@user.dice.com", "from_name": "Dice Recruiter", "subject": "QA Lead"})
+    rec = recipient(job, {}, set())
+    assert rec["ok"] is False and "relay" in rec["reason"]  # still needs your confirmation
+    assert "ravi@codeco.example" in rec["candidates"] and "noreply@codeco.example" not in rec["candidates"]
+    confirmed = SimpleNamespace(recipient_source="confirmed", recipient_email="ravi@codeco.example", recipient_name="Ravi")
+    assert recipient(job, {}, set(), confirmed)["ok"] is True
+

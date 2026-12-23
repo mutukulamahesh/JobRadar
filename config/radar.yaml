@@ -157,6 +157,7 @@ application:
     c2c: 'I am interested in pursuing this opportunity on a C2C basis through my current employer.'
     c2c_unknown: 'Could you please confirm if C2C is an option for this position?'
     h1b: 'I am currently on H-1B and would require an H-1B transfer for a full-time opportunity.'
+    payroll_question: "Is this role directly with the end client, or on your company's payroll?"  # full-time via a staffing firm, employer not stated
     location: ''           # e.g. 'I am based in <city>, <state>.' (only added for onsite/hybrid roles near you)
     opening:               # variants: each job always gets the same one ({title} is filled in)
       - "I'm interested in the {title} position."

@@ -249,6 +249,7 @@ def applications_tab(cfg: dict) -> None:
     st.caption("Variant lists: one sentence per line; each job always gets the same variant. {title} and {skills} are filled in "
                "(skills only from the selected resume).")
     single = {"c2c": "C2C confirmed", "c2c_unknown": "Contract, C2C not stated (question)", "h1b": "Full-time (H-1B transfer)",
+              "payroll_question": "Full-time via a staffing firm, employer not stated (question)",
               "location": "Location (only for onsite / hybrid roles near you)", "signature": "Sign-off line"}
     multi = {"opening": "Opening (variants)", "experience": "Experience (variants)",
              "closing": "Closing when the resume is attached (variants)",

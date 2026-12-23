@@ -91,9 +91,12 @@ def recipient(job, cfg: dict, own: set[str], app=None) -> dict:
 
     dom = lambda a: registrable(a.split("@", 1)[1]) if a and "@" in a else ""  # noqa: E731
     cands = []
-    for a in (meta.get("reply_to"), meta.get("from_email"), job.contact_email):
+    body = re.findall(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+", getattr(job, "description_text", None) or "")[:20]
+    body = [a.rstrip(".") for a in body if not is_relay(a.split("@", 1)[1])]  # e.g. the recruiter's signature behind a relay
+    for a in (meta.get("reply_to"), meta.get("from_email"), job.contact_email, *body):
         if a and usable(a) is None and a.lower() not in {c.lower() for c in cands}:
             cands.append(a)
+    cands = cands[:6]
     if app is not None and getattr(app, "recipient_source", None) == "confirmed" and app.recipient_email:
         why = usable(app.recipient_email)
         if why is None:

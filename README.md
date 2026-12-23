@@ -74,6 +74,8 @@ One-off and diagnostic commands:
   [docs/EMAIL_SETUP.md](docs/EMAIL_SETUP.md)), "Allow sending" on, dry run off, and for each email your
   confirmation and click on "Send now". There is no automatic sending.
 - Emergency stop: the 🛑 button, `python -m radar.cli send-stop`, or create `data/STOP_SENDING`.
+- Full-time roles from staffing firms that do not say who the employer is get one extra question: "Is this role directly with the end client, or on your company's payroll?" (editable in Settings → Applications).
+- Mode C (automatic sending) is a plan only: [docs/MODE_C_PLAN.md](docs/MODE_C_PLAN.md).
 - `python -m radar.cli send-status` shows the mode, authorization and the last 24 hours.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the agents fit together.
