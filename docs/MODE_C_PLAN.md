@@ -14,7 +14,7 @@ Only jobs that pass every gate below; everything else stays in Mode B (draft wai
 | Resume | resume outcome **auto** (high confidence); file present, SHA-256 matches upload |
 | Recipient | taken from the email headers with no conflict (no relay, no other-domain Reply-To, not a mailing list); never a recipient you only confirmed for another job |
 | Title | no title problem |
-| Employer | exclusion check `none` (MSRCosmos and every configured employer/sender/domain); `review` never auto-sends |
+| Employer | exclusion check `none` (every employer, sender and domain you configured); `review` never auto-sends |
 | Duplicates | no earlier attempt for the application; no other vendor for the requirement; application not applied |
 | Content | all draft checks pass; deterministic template, unedited |
 
@@ -86,7 +86,7 @@ requirement, relay recipient, over limit), each with a link to the Application C
 ## 8. Tests before enabling
 
 Each gate refuses with mocked Gmail; limits per kind and overall; per-run cap; auto-pause triggers;
-response tracking marks replies and bounces; MSRCosmos variants never auto-send; shadow mode never posts;
+response tracking marks replies and bounces; excluded-employer aliases and domains never auto-send; shadow mode never posts;
 a full cycle with respx sends exactly the qualified jobs and nothing else.
 
 Estimated size: one policy step in the worker, one response tracker, settings, summary lines, tests.
