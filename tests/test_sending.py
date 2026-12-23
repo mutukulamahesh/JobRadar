@@ -185,7 +185,7 @@ def test_live_send_threads_attaches_and_records(respx_mock, live):
     assert len(att) == 1 and att[0].get_filename() == "Candidate_SDET.pdf" and att[0].get_content_type() == "application/pdf"
     assert route.calls.last.request.headers["authorization"] == "Bearer send-token"  # the separate send token
     assert app_status(app_id) == "applied" and attempts() == [("sent", "application", False)]
-    with pytest.raises(gmail_send.SendRefused, match="already sent"):  # no duplicate, ever
+    with pytest.raises(gmail_send.SendRefused, match="already (sent|applied)"):  # no duplicate, ever (pre-send check or attempt key)
         gmail_send.send_application(app_id, live, dry_run=False, confirmed_by_user=True)
     assert route.call_count == 1
 
@@ -416,3 +416,13 @@ def test_token_without_send_scope_is_caught_by_dry_run(respx_mock, live):
     with pytest.raises(gmail_send.SendRefused, match="gmail.send"):
         gmail_send.send_application(app_id, live, dry_run=False, confirmed_by_user=True)
     assert route.call_count == 0
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+def test_presend_check_flags_an_application_already_sent(respx_mock, live):
+    from radar.tools.applications import presend_check
+
+    app_id = make_app()
+    mock_google(respx_mock)
+    assert gmail_send.send_application(app_id, live, dry_run=False, confirmed_by_user=True)["status"] == "sent"
+    assert any("already applied" in p for p in presend_check(app_id, live))

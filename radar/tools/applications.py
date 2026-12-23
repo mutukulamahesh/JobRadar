@@ -333,6 +333,8 @@ def presend_check(application_id: int, cfg: dict) -> list[str]:
     with session_scope() as s:
         app = s.get(Application, application_id)
         job = s.get(Job, app.job_id)
+        if app.status in {"applied"} | INTERVIEW:  # a clarification ("recruiter_contacted") may be followed by the application
+            problems.append(f"already applied (status: {app.status})")
         ex = exclusions.check(exclusions.job_dict(job), cfg)
         if ex.status != "none":
             problems.append(f"exclusion: {ex.reason}")

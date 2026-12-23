@@ -307,7 +307,7 @@ def _claim(app, draft, job, kind: str, dry: bool, cfg: dict, fields: dict) -> in
                     raise SendRefused(problems)
             return a.id
     except IntegrityError:
-        raise SendRefused([f"a {kind} email for this application was already sent or is in progress"]) from None
+        raise SendRefused([f"the {kind} email for this application was already sent or is in progress"]) from None
 
 
 def _finish(attempt_id: int, status: str, *, error: str | None = None, gmail_id: str | None = None,
